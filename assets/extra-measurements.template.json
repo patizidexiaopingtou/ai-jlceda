@@ -1,0 +1,23 @@
+{
+  "_说明": "补充实测值模板（单位一律 mm，计数类为个数）。仅列出 gerber_guard 无法自动从 Gerber 反推的 PCB 未覆盖项与 SMT 贴片项（铜到板边/阻焊桥/过孔外径/孔环/插件孔距/丝印到焊盘已由 gerber_guard 自动反推）。数据应来自 EDA API 或实测，不得手填估计值；未测项保持 null 或删除（合并时自动忽略 null 与 _ 说明键）。",
+  "min_track_space": null,
+  "min_pad_to_track": null,
+  "min_mask_expansion": null,
+  "min_silk_height": null,
+  "min_npth_ring": null,
+  "mark_count": null,
+  "mark_pad_dia": null,
+  "mark_open_dia": null,
+  "mark_keepout": null,
+  "mark_to_edge": null,
+  "rail_width": null,
+  "min_passive_spacing": null,
+  "min_ic_spacing": null,
+  "min_heat_spacing": null,
+  "min_ic_pitch": null,
+  "min_qfp_pin_gap": null,
+  "min_bga_pitch": null,
+  "min_adjacent_pad_gap": null,
+  "thermal_arm_width": null,
+  "via_in_smd_pad_count": null
+}

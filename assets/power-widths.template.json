@@ -1,0 +1,22 @@
+{
+  "_example_only": true,
+  "_说明": "【仅格式示例，严禁照抄数值直接当项目门禁】G1 原理图 + hw_calc.py trace-width/via-current → P3/P4 后布线电源线宽与并联过孔簇语义审计模板。请按本项目实算值填写并注明 basis，使用前必须删除 _example_only 标记。",
+  "schema_version": 1,
+  "nets": [
+    {
+      "net": "VIN",
+      "min_width_mm": 0.5,
+      "min_vias": 2,
+      "allow_branch_max_len_mm": 5.0,
+      "branch_min_width_mm": 0.15,
+      "basis": "hw_calc.py trace-width/via-current 实算值（示例占位）",
+      "reason": "主电源输入最小载流线宽与换层簇并联过孔数（允许 ≤5mm 分压/EN 辅助细支路）"
+    },
+    {
+      "net": "3V3",
+      "min_width_mm": 0.3,
+      "basis": "hw_calc.py trace-width 实算值（示例占位）",
+      "reason": "主数字供电干线最小线宽"
+    }
+  ]
+}

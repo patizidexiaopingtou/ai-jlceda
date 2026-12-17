@@ -1,0 +1,104 @@
+# CLI 运行要点与 Source API 规范（唯一 EDA 通道）
+
+本 skill 连 EDA **只走嘉立创EDA专业版（`lceda-pro`）/ EasyEDA Pro（`easyeda-pro`）内置 CLI**，通道不可用时脚本报 `BLOCKED` 并停止，不自行改环境。**不使用任何网关 / Bridge / 外部桥接服务**，无需 Node.js、无需装扩展。
+
+## 目录
+
+1. [调用方式与探测顺序](#1-调用方式与探测顺序)
+2. [渐进式 doc 文档查询纪律](#2-渐进式-doc-文档查询纪律)
+3. [Source API 优先与等待栅栏](#3-source-api-优先与等待栅栏)
+4. [会话管理、运行模式与返回信封](#4-会话管理运行模式与返回信封)
+5. [超时、分批与实测避坑](#5-超时分批与实测避坑)
+6. [强制拦截红线](#6-强制拦截红线)
+
+---
+
+## 1. 调用方式与探测顺序
+
+本 skill 的连 EDA 脚本（`drc_check`、`export_gerber`、`export_bom_cpl`、`schematic_aesthetics_guard`、`pcb_routing_guard`、`pcb_teardrop`）统一通过 `scripts/cli_client.py` 调用内置 CLI：
+
+```bash
+python $S/scripts/cli_client.py health                     # doctor 探活 + 选会话
+python $S/scripts/cli_client.py exec code.js --out r.json  # 位置参数传 JS 文件（无 --code-file 标志，内部自动走 --code-file 防截断）
+python $S/scripts/cli_client.py save                       # 保存当前原理图 + PCB
+```
+
+`cli_client.find_cli()` 探测顺序：
+
+1. 环境变量 `JLCEDA_CLI`（绝对路径，最优先）；
+2. `PATH` 中的 `lceda-pro`（国内版）或 `easyeda-pro`（国际版）；
+3. 常见安装路径（如 macOS `.app` 内部主程序——macOS 无注册表且非交互 shell 不读 alias，按绝对路径调用最稳）。
+
+- **版本门槛**：桌面客户端 ≥ `4.1.70` 才支持 CLI（浏览器版无 CLI）；标准版 6.x 无 CLI。国内版与国际版共享相同 CLI/API/文件格式，同一任务不得混用两套版本。
+- **宿主环境变量清理**：Electron 类 AI 客户端常注入 `ELECTRON_RUN_AS_NODE` / `NODE_OPTIONS`，会导致 EDA 主程序被当成纯 Node 运行报错；`cli_client._clean_env()` 会在每次调用前自动清除这两个变量。
+- **macOS 沙盒注意**：CLI 与桌面客户端之间走本机 IPC 端口，受沙盒阻拦时会无法连通；仅对真正调用 CLI 的单条命令放开沙盒，Python 离线处理保持沙盒内运行。
+
+## 2. 渐进式 `doc` 文档查询纪律
+
+**永远以本机已安装客户端的 `--help` 与 `doc` 输出为唯一权威**，不要凭记忆或旧文档硬写 API 签名（客户端升级后命令、参数与文件格式字段都会变化，详见 BR-05）：
+
+```bash
+"$CLI" --help
+"$CLI" doc api --search Source                                     # 1. 先按英文关键词搜（轻量）
+"$CLI" doc api PCB_PrimitivePour                                   # 2. 查单个类的方法列表（或 --class-name）
+"$CLI" doc api PCB_PrimitivePour create                            # 3. 查具体方法完整签名与示例（双位置参数或 --class-name/--method-name）
+"$CLI" doc format --class-name TMSchComponent                      # 4. 查设计文件格式字段
+```
+
+- **严禁裸跑全量命名空间**：不带过滤参数的 `doc api`（700+ 条、~62KB）或 `doc format`（~67KB）会瞬间撑爆上下文；严禁直接把全量输出灌进对话。
+- `--search` 与 `--class-name` / `--method-name` 互斥，不要混用；已查到的精简结果在本轮复用，升级客户端后重查。
+- 若生成或修改了 `.esch2` / `.epcb2` / `.epan2` 整文件流，写盘后用 `format validate --file <path>` 校验，且**必须检查内层 `value.ok`**（外层 `ok:true` 仅代表校验命令跑完）。
+
+## 3. Source API 优先与等待栅栏
+
+### 3.1 何时用 Source API vs 画布 API
+- **原理图读写优先 `SCH_Source*`（v4.1.83+）**：直接读写工程源数据，无需切换打开目标页签，速度远快于画布 API。每次调用必须显式传入三元组 `{ projectId, schematicName, pageName }`（从 `dmt_Project` / `dmt_Schematic` 读取，不要猜测）。
+- **PCB / DMT Source 当前仍为 alpha**：`PCB_SourcePrimitiveComponent` 等可能缺少公开文档方法，默认走稳定的画布 `PCB_Primitive*` API（使用前须 `typeof` 检查）。
+- **检查内层 `ok`**：Source 方法返回 `{ ok: true, value }` 或 `{ ok: false, error }`；JS 内部必须检查内层 `ok` 并在失败时 `throw`，避免业务失败伪装成外层成功。
+
+### 3.2 写入后必须等待对应栅栏（Barrier）
+Source 写入返回仅代表变更进入持久化队列，**不代表已落盘或已刷新网表/DRC**，禁止用固定 `sleep` 盲等：
+
+| 后续动作需要 | 必须调用的等待栅栏 | 说明 |
+|---|---|---|
+| 读磁盘 `.eprj3` / 关闭或切换会话 / 交接给其他进程 | `eda.sch_SourceDocument.waitForPersistReady({ projectId })` | 文件夹工程生效；云端工程返回 `notApplicable:true` 视为成功（v4.1.106+） |
+| 读网表、跑 ERC/DRC、区域查询、鼠线刷新 | `eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 60000 })` | 仅在原理图编辑器激活时可用（v4.1.118+）；不可用时返回 `ok:false, timeout:false` |
+| 创建/重命名/切换工程后读工程树 | `eda.dmt_Project.waitForReady(projectUuid, 60000)` | 防止读到旧工程树（v4.1.79+） |
+| 打开新文档页签后操作画布 | `eda.dmt_EditorControl.waitForDocumentReady(tabId, 60000)` | 惰性页签未激活前不会加载 |
+
+- 刚写完需立即复核源数据时，优先用 Source 的 `get` / `SCH_SourcePin.getGeometry`；不要在 `properties` 中传入保留键（`Symbol`、`Device`、`Footprint`、`Unique ID`），会被 `PARAM_INVALID` 拒绝。
+
+## 4. 会话管理、运行模式与返回信封
+
+- **探活与模式**：`doctor` 检查 `connected` 与 `versionMatch`（不匹配时要求重启或升级客户端）；`mode query` 查看 `ONLINE` / `HALF_OFFLINE` / `OFFLINE`（离线模式不可假设云端库可用）。
+- **会话所有权与多窗口防误写**：`session list` 列出所有窗口；`cli_client` 默认优先选择 `origin=user` 会话（可用 `JLCEDA_SESSION` 指定）。多窗口同时打开兄弟参考板与目标板时，写操作前必须核对 `projectId` / 文档 ID 与板名，**严禁把参考板窗口误当编辑目标**；**严禁关闭、abort 用户自开会话**；脚本自己 `open` 出来的会话结束后用 `session close --session <id> --destroy` 清理；无明确指令严禁调用 `stop`。
+- **返回信封与脚本写法**：CLI 将 `--code-file` 代码自动包裹在 `async` 函数体内执行，**直接写顶层 `await` + `return { ... };`**（不要外包无 `return` 的 `(async () => { ... })()`，否则外层返回 `undefined`）。CLI 返回 `{ ok, value, logs, durationMs }`；`ok:false` 抛 `BridgeError`，`ok:true` 但 `value` 为 `None`/`undefined` 也按通道异常 `BLOCKED`，绝不把缺失结果当作零错误继续放行。
+- **文件系统写范围**：`sys_FileSystem` 仅允许写入 `getProjectsPaths()` 返回的工程根目录下，所有传给 JS 的路径统一用正斜杠 `/`。
+
+## 5. 超时、分批与实测避坑
+
+- **超时与大脚本**：`cli_client.execute(timeout=900)` 映射为 `--timeout` 毫秒（上限 86400000ms），且一律经 `--code-file` 传入避免 Windows ~32KB 命令行上限。超时后 CLI 不中断正在运行的 JS，切勿盲目重放有副作用的写操作。
+- **分批上限（BR-03）**：单次 `invoke` 写入保持器件 ≤12、导线 ≤15（`cli_client.chunks`）；每轮写入结尾执行 `save` 并回读计数对账（ST-01）。
+- **4.1.128 实测必避坑（详见 `data/known-pitfalls.json`）**：
+  - **SC-01**：`sch_SourcePrimitiveComponent.update({x, y})` 会清空器件的 `Device`/`Footprint` 绑定 → 移动普通器件优先用画布 `eda.sch_PrimitiveComponent.modify(id, {x, y})`（实测完好保留封装与 BOM）或 Source `remove` + `add`；移动/旋转 `netflag`（电源/GND 符号）须走 `prim.toAsync() → setState_Rotation()/setState_X() → await prim.done()`。
+  - **SC-02**：`sch_SourcePrimitiveComponent.add({name})` 传泛名可能命中纯符号 → 先查精确完整 MPN 或立创 C 编号，放完强制复核封装非空。
+  - **SC-03**：`sch_SourcePrimitiveWire.add` 不自动吸附/合并已有导线，**同一 T 型节点分次 add 即使端点 100% 重合也互不连通** → 同节点所有分支拼成嵌套 4 元段数组 `[[x1,y1,x2,y2],...]` 单次写入，写完等 barrier 并跑三参 ERC。
+  - **SC-05**：`sch_PrimitiveWire.getAll()` 的 `line` 为独立 4 元线段序列 `[x1,y1,x2,y2, x3,y3,x4,y4,...]`（非首尾连续折线）；电源/GND 符号须用 BBox 物理朝向而非硬编码 `rotation==0`。
+  - **SC-06**：删建原理图无名导线会生成新 `$1Nxxxxx` 自动网名（原理图 ERC=0 但 PCB 报 `Netlist Error`）→ 关联 PCB 改线后必跑 PCB `drc_check.py` 核对网表一致。
+  - **SC-07**：`sch_PrimitiveWire.create(pts, net)` 仅主干传一次 `net`（已有 netflag 时不传），避免 `ONENETNAME`/`FLAGTONET`；三参 `sch_Drc.check` 须在独立一次 eval 或 `save()` 后执行，避免读到改图前缓存。
+  - **SC-08**：`sch_PrimitiveComponent.createNetFlag` 方向须以 `schematic_aesthetics_guard.py` 实测为准；查原理图图元 BBox 用 `eda.sch_Primitive.getPrimitivesBBox([id])`。
+  - **SC-09**：`SCH_SourcePrimitiveComponent.replace` 在新旧器件 BBox 差异 >5% 时报 `REPLACE_REJECTED`，跨封装替换须走 `remove + add`；画布 `createNetFlag` 传 `'GND'` 会挂起，须传 `'Ground'` 或走 Source `addNetFlag`。
+  - **SC-10**：原理图整块搬移须走**两阶段隔离暂存**（导线先移至互不相交暂存槽再搬器件后归位，防原地移线触发 EDA 自动合线串网）；`setState_Line` 必须传取整后的嵌套 4 元段数组 `[[x1,y1,x2,y2],...]` 并保 `net`；导线 `Name` 标签须用 `toAsync() → setState_X/Y → done()` 同步移位；零长线 `[x,y,x,y]` 改为网络旗外移 10 单位补短线。
+  - **SC-11**：关联 PCB 同步原理图 `$1N` 自动网名重编号时，除 `importChanges(undefined, true)` 与更新 `Line`/`Via`/`Arc` 外，须同步更新 `pcb_PrimitiveFill.getAll()` 中挂旧网名的泪滴/填充区，防大量 `Clearance/Connection Error`。
+  - **SC-12..15**：大批量删图元优先 `sch_Source*.remove`（画布循环 `delete` 易阻塞 900s，且建议传 `--timeout 60~120`）；`lib_Device.getByLcscIds()` 返回对象用于 `sch_SourcePrimitiveComponent.add`（勿直接喂画布 `create`）；`sys_FileSystem.getProjectsPaths()` 在 ONLINE 模式必报错须 `try/catch`；独立 `_NETLABEL_` 不会被 `sch_PrimitiveAttribute.getAll()` 返回，`schematic_aesthetics_guard.py` 已自动从 `getDocumentFile()` 拦截空/孤立网络标签并用 `removeNetLabel` 清理。
+  - **PC-04**：重建铺铜接口为 `eda.pcb_PrimitivePour.rebuildAllCopperRegions()`，其返回值含 100KB+ `complexPolygon` 数组，JS 中严禁直接 `return` 原始返回值（仅返回数量/布尔）。
+  - **PC-05**：删锁定铜线前须先 `pcb_PrimitiveLine.modify(id, { primitiveLock: false })`；同网同层同宽共线 `create` 会被 EDA 自动合并，多轮改线删段前必重读坐标并在每轮结尾跑 `drc_check.py`。
+  - **PC-07**：`pcb_PrimitivePour.create(..., preserveSilos=false, ...)` 去孤岛时可能剥离密线口袋内的孤立缝合地孔并引发 DRC `Connection Error`；每次铺铜重建后必须立刻跑 `drc_check.py` 闭环确认。
+  - **BR-04**：`pcb_Document.autoRouting()` 有固定 900s 硬上限且超时不提交 → 大板分网络批次或改用作业轮询模式。
+
+## 6. 强制拦截红线
+
+`cli_client.guard()` 在发送 JS 前静态扫描并阻断：
+
+- **下单接口（永久禁止）**：`placePcbOrder` / `placeSmtComponentsOrder` / `placeComponentsOrder` —— 会真实开订单页。
+- **卡死导出接口（BR-06 默认禁止）**：`getPdfFile` / `getSvgFile` / `getPngFile` / `getDxfFile` / `getExportDocumentFile` —— 实测可致 EDA 失联，确需图像/PDF 请用户在界面手动导出或使用安全截图方式。

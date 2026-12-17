@@ -1,0 +1,92 @@
+{
+  "_说明": "核心芯片特性卡模板（基于原厂 datasheet 填写，不打包侵权原文，严禁凭记忆编造）。可由 scripts/chip_guard.py check / export-placement / compare-sub 做确定性交叉核验。",
+  "schema_version": 1,
+  "chips": [
+    {
+      "ref": "U1",
+      "mpn": "EXAMPLE-BUCK-5V",
+      "package": "SOT-23-6",
+      "category": "power_buck",
+      "datasheet_rev": "Rev 1.2 (2025-06)",
+      "datasheet_sections": ["Section 5 Pin Configuration", "Section 7 Electrical Characteristics", "Section 10 Layout"],
+      "temp_min_c": -40,
+      "temp_max_c": 125,
+      "key_pins": {
+        "GND": "1",
+        "SW": "2",
+        "VIN": "3",
+        "FB": "4",
+        "EN": "5",
+        "BST": "6"
+      },
+      "power": {
+        "vin_min_v": 4.5,
+        "vin_max_v": 28.0,
+        "peak_current_a": 2.0,
+        "continuous_current_a": 1.0,
+        "vref_v": 0.6,
+        "en_polarity": "active_high",
+        "min_esr_ohm": 0.0,
+        "fsw_khz": 500,
+        "r_theta_ja_c_per_w": 120,
+        "iq_ua": 150
+      },
+      "epad": {
+        "has_epad": false,
+        "epad_net": null
+      },
+      "i2c": null,
+      "strapping_or_hiz_pins": [
+        {"pin": "EN", "reset_risk": "浮动易误启停，须明确上拉或下拉"}
+      ],
+      "process_constraints": {
+        "forbid_surface": [],
+        "no_ultrasonic_clean": false,
+        "no_conformal_coat_aperture": false,
+        "light_sensitive": false,
+        "non_magnetic_fasteners": false,
+        "copper_keepout_layers": []
+      },
+      "placement_constraints": [
+        {"id": "BUCK_CIN_NEAR", "type": "near", "target_ref": "C1", "max_mm": 3.0, "reason": "输入高频退耦电容紧贴 VIN/GND 减小开关环路"}
+      ]
+    },
+    {
+      "ref": "U2",
+      "mpn": "EXAMPLE-MAG-SENSOR",
+      "package": "LGA-16",
+      "category": "sensor_magnetic",
+      "datasheet_rev": "Rev 1.0 (2024-11)",
+      "datasheet_sections": ["Section 4 Pinout", "Section 8 PCB Layout Guidelines"],
+      "power": {
+        "vin_min_v": 1.65,
+        "vin_max_v": 3.6,
+        "peak_current_a": 0.25,
+        "continuous_current_a": 0.002,
+        "vref_v": null,
+        "en_polarity": null,
+        "min_esr_ohm": null
+      },
+      "epad": {
+        "has_epad": false,
+        "epad_net": null
+      },
+      "i2c": {
+        "bus": "I2C1",
+        "addr_7bit": "0x2C"
+      },
+      "strapping_or_hiz_pins": [],
+      "process_constraints": {
+        "forbid_surface": ["ENIG"],
+        "no_ultrasonic_clean": false,
+        "no_conformal_coat_aperture": false,
+        "light_sensitive": false,
+        "non_magnetic_fasteners": true,
+        "copper_keepout_layers": [1, 2]
+      },
+      "placement_constraints": [
+        {"id": "MAG_APART_IND", "type": "apart", "target_ref": "L1", "min_mm": 15.0, "reason": "磁力计远离 Buck 电感与大电流开关回路"}
+      ]
+    }
+  ]
+}

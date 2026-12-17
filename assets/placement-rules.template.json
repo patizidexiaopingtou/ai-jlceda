@@ -1,0 +1,37 @@
+{
+  "_example_only": true,
+  "_说明": "【仅格式示例，严禁照抄数值直接当项目门禁】G1 原理图评审 → P2 PCB 布局的可机读交接模板。请按本项目实际器件与 datasheet/工程依据填写（支持可选 metric: 'bbox_edge'|'center' 与 basis 出处），填写完成后必须删除 _example_only 标记再交由 pcb_routing_guard.py check-placement 校验。",
+  "schema_version": 1,
+  "rules": [
+    {
+      "id": "DECAP_MCU_VDD",
+      "type": "near",
+      "ref_a": "C1",
+      "ref_b": "U1",
+      "max_mm": 3.0,
+      "metric": "bbox_edge",
+      "basis": "请替换为本项目 MCU datasheet 退耦布局要求",
+      "reason": "主控高频去耦电容紧贴电源引脚"
+    },
+    {
+      "id": "TVS_AT_CONN",
+      "type": "near",
+      "ref_a": "D1",
+      "ref_b": "J1",
+      "max_mm": 6.0,
+      "metric": "bbox_edge",
+      "basis": "请替换为本项目接口浪涌防护路径要求",
+      "reason": "ESD/浪涌保护器件紧贴外部接口入口"
+    },
+    {
+      "id": "SENSITIVE_APART_POWER",
+      "type": "apart",
+      "ref_a": "U2",
+      "ref_b": "L1",
+      "min_mm": 15.0,
+      "metric": "bbox_edge",
+      "basis": "请替换为本项目传感器/模拟器件手册隔离要求",
+      "reason": "敏感模拟/传感器远离大电流开关电感"
+    }
+  ]
+}
