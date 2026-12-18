@@ -41,9 +41,18 @@
   "pcb": {
     "preserve_board_outline_and_holes": true,
     "automatic_clear_without_explicit_approval": false,
+    "forbid_auto_routing": true,
     "measured_bbox_required": true,
     "drc_authority": "native_eda",
     "ratsnest_score": "NOT_MEASURED",
+    "placement": {
+      "check_component_overlap": true,
+      "component_overlap_tol_mm": 0.01,
+      "min_component_clearance_warn_mm": 0.15,
+      "check_board_outline": true,
+      "board_outline_out_tol_mm": 0.05,
+      "board_edge_warn_mm": 0.30
+    },
     "routing": {
       "forbid_acute_angles": true,
       "acute_angle_max_deg": 80.0,

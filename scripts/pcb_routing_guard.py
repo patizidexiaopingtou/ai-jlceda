@@ -9,11 +9,13 @@
   snapshot-board     一次 CLI 调用拉取全板统一快照（孔/器件+BBox/焊盘/走线/过孔/圆弧/铺铜/Fill/NO_FILLS），供全部守卫与 pcb_teardrop 离线复用
   render-svg         纯标准库离线分层 SVG 预览渲染（从 board_snapshot.json 输出可目视检查的矢量图，补齐 BR-06 拦截后的读图链路）
   verify-holes       比对当前 PCB 与基线快照，断言受保护机械孔数量、坐标、孔径与锁定状态一致
-  check-placement    布局前/后块级距离约束校验（near <= max_mm / apart >= min_mm）
+  check-overlaps     零配置全板器件全包络重叠与板框越界硬守卫（硬拦同层器件/焊盘叠压与出板框，告警过紧净距与近板边，PC-08）
+  check-placement    布局前/后校验：自动运行全板器件防重叠/板框硬守卫，并按可选 rules 校验块级距离约束（near <= max_mm / apart >= min_mm）
   check-routing      扫描铜层走线/过孔/铺铜，硬拦截锐角(<80°)、90° L 形直角、任意角度斜线与悬空死端残线，并告警超长 45° 跨区斜线、换层缺回流地孔、双层板底层割地、单网过多过孔、盘中孔、贴片焊盘拐角斜出/偏心出线及泪滴缺失
   check-diff-pairs   差分对连接距离与对称性专项审计：校验对内等长差、紧耦合间距、换层过孔对称性与线宽一致性
   check-power-widths 布线后电源/大电流网络最小线宽语义审计（弥补原生 DRC 盲区）
   check-silkscreen   PCB 丝印位号与连接器引脚标注守卫：校验位号 0° 统一朝向、≥6mil 线宽、防压焊盘/互压及连接器引脚丝印
+  audit-all          P4 一键七维综合守卫：复用 snapshot-board 或单次拉取同时完成机械孔/防重叠/布局/布线/差分对/电源线宽/丝印全检
 
 退出码：0 通过（无阻断）；1 检出违例（BLOCK）；2 输入非法或 CLI 通道阻断（BLOCKED）。
 """
@@ -276,20 +278,78 @@ for (const c of comps) {
   const x = typeof c.getState_X === 'function' ? c.getState_X() : c.x;
   const y = typeof c.getState_Y === 'function' ? c.getState_Y() : c.y;
   const layer = typeof c.getState_Layer === 'function' ? c.getState_Layer() : c.layer;
-  let bbox = null;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let pMinX = Infinity, pMinY = Infinity, pMaxX = -Infinity, pMaxY = -Infinity;
   if (id && eda.pcb_Primitive && typeof eda.pcb_Primitive.getPrimitivesBBox === 'function') {
     try {
       const b = await eda.pcb_Primitive.getPrimitivesBBox([id]);
       if (b && typeof b.minX === 'number' && typeof b.maxX === 'number') {
-        bbox = [b.minX, b.minY, b.maxX, b.maxY];
+        minX = Math.min(minX, b.minX); minY = Math.min(minY, b.minY);
+        maxX = Math.max(maxX, b.maxX); maxY = Math.max(maxY, b.maxY);
+      }
+    } catch (e) {}
+    try {
+      const pins = (await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(id)) || [];
+      for (const p of pins) {
+        const pid = typeof p.getState_PrimitiveId === 'function' ? p.getState_PrimitiveId() : p.primitiveId;
+        if (!pid) continue;
+        const pb = await eda.pcb_Primitive.getPrimitivesBBox([pid]);
+        if (pb && typeof pb.minX === 'number' && typeof pb.maxX === 'number') {
+          minX = Math.min(minX, pb.minX); minY = Math.min(minY, pb.minY);
+          maxX = Math.max(maxX, pb.maxX); maxY = Math.max(maxY, pb.maxY);
+          pMinX = Math.min(pMinX, pb.minX); pMinY = Math.min(pMinY, pb.minY);
+          pMaxX = Math.max(pMaxX, pb.maxX); pMaxY = Math.max(pMaxY, pb.maxY);
+        }
       }
     } catch (e) {}
   }
+  const bbox = Number.isFinite(minX) ? [minX, minY, maxX, maxY] : null;
+  const pad_bbox = Number.isFinite(pMinX) ? [pMinX, pMinY, pMaxX, pMaxY] : null;
   if (ref && typeof x === 'number' && typeof y === 'number') {
-    components.push({ ref, x, y, bbox, layer: typeof layer === 'number' ? layer : null });
+    components.push({ ref, x, y, bbox, pad_bbox, layer: typeof layer === 'number' ? layer : null });
   }
 }
-return { docType: d.documentType, unit: 'pcb_mil', components };
+let board_circle = null;
+let bMinX = Infinity, bMinY = Infinity, bMaxX = -Infinity, bMaxY = -Infinity;
+try {
+  if (eda.pcb_PrimitivePolyline && typeof eda.pcb_PrimitivePolyline.getAll === 'function') {
+    const pls = (await eda.pcb_PrimitivePolyline.getAll()) || [];
+    for (const pl of pls) {
+      const lyr = typeof pl.getState_Layer === 'function' ? pl.getState_Layer() : pl.layer;
+      if (lyr !== 11) continue;
+      const pid = typeof pl.getState_PrimitiveId === 'function' ? pl.getState_PrimitiveId() : pl.primitiveId;
+      const poly = typeof pl.getState_Polygon === 'function' ? pl.getState_Polygon() : pl.polygon;
+      const raw = poly && poly.polygon ? poly.polygon : (poly && typeof poly.getSource === 'function' ? poly.getSource() : poly);
+      if (Array.isArray(raw) && raw.length >= 4 && raw[0] === 'CIRCLE' && typeof raw[1] === 'number' && typeof raw[2] === 'number' && typeof raw[3] === 'number') {
+        board_circle = { cx: raw[1], cy: raw[2], r: raw[3] };
+      }
+      if (pid && eda.pcb_Primitive && typeof eda.pcb_Primitive.getPrimitivesBBox === 'function') {
+        const b = await eda.pcb_Primitive.getPrimitivesBBox([pid]);
+        if (b && typeof b.minX === 'number') {
+          bMinX = Math.min(bMinX, b.minX); bMinY = Math.min(bMinY, b.minY);
+          bMaxX = Math.max(bMaxX, b.maxX); bMaxY = Math.max(bMaxY, b.maxY);
+        }
+      }
+    }
+  }
+  if (eda.pcb_PrimitiveLine && typeof eda.pcb_PrimitiveLine.getAll === 'function') {
+    const lns = (await eda.pcb_PrimitiveLine.getAll()) || [];
+    for (const ln of lns) {
+      const lyr = typeof ln.getState_Layer === 'function' ? ln.getState_Layer() : ln.layer;
+      if (lyr !== 11) continue;
+      const sx = typeof ln.getState_StartX === 'function' ? ln.getState_StartX() : ln.startX;
+      const sy = typeof ln.getState_StartY === 'function' ? ln.getState_StartY() : ln.startY;
+      const ex = typeof ln.getState_EndX === 'function' ? ln.getState_EndX() : ln.endX;
+      const ey = typeof ln.getState_EndY === 'function' ? ln.getState_EndY() : ln.endY;
+      if (typeof sx === 'number' && typeof ex === 'number') {
+        bMinX = Math.min(bMinX, sx, ex); bMaxX = Math.max(bMaxX, sx, ex);
+        bMinY = Math.min(bMinY, sy, ey); bMaxY = Math.max(bMaxY, sy, ey);
+      }
+    }
+  }
+} catch (e) {}
+const board_bbox = Number.isFinite(bMinX) ? [bMinX, bMinY, bMaxX, bMaxY] : null;
+return { docType: d.documentType, unit: 'pcb_mil', components, board_circle, board_bbox };
 """
 
 LIVE_BOARD_SNAPSHOT_JS = r"""
@@ -490,19 +550,75 @@ for (const c of comps) {
   const x = readNum(rd(c, 'getState_X', 'x', null));
   const y = readNum(rd(c, 'getState_Y', 'y', null));
   const layer = readNum(rd(c, 'getState_Layer', 'layer', null));
-  let bbox = null;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let pMinX = Infinity, pMinY = Infinity, pMaxX = -Infinity, pMaxY = -Infinity;
   if (id && eda.pcb_Primitive && typeof eda.pcb_Primitive.getPrimitivesBBox === 'function') {
     try {
       const b = await eda.pcb_Primitive.getPrimitivesBBox([id]);
       if (b && typeof b.minX === 'number' && typeof b.maxX === 'number') {
-        bbox = [b.minX, b.minY, b.maxX, b.maxY];
+        minX = Math.min(minX, b.minX); minY = Math.min(minY, b.minY);
+        maxX = Math.max(maxX, b.maxX); maxY = Math.max(maxY, b.maxY);
+      }
+    } catch (e) {}
+    try {
+      const pins = (await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(id)) || [];
+      for (const p of pins) {
+        const pid = rd(p, 'getState_PrimitiveId', 'primitiveId', null);
+        if (!pid) continue;
+        const pb = await eda.pcb_Primitive.getPrimitivesBBox([pid]);
+        if (pb && typeof pb.minX === 'number' && typeof pb.maxX === 'number') {
+          minX = Math.min(minX, pb.minX); minY = Math.min(minY, pb.minY);
+          maxX = Math.max(maxX, pb.maxX); maxY = Math.max(maxY, pb.maxY);
+          pMinX = Math.min(pMinX, pb.minX); pMinY = Math.min(pMinY, pb.minY);
+          pMaxX = Math.max(pMaxX, pb.maxX); pMaxY = Math.max(pMaxY, pb.maxY);
+        }
       }
     } catch (e) {}
   }
+  const bbox = Number.isFinite(minX) ? [minX, minY, maxX, maxY] : null;
+  const pad_bbox = Number.isFinite(pMinX) ? [pMinX, pMinY, pMaxX, pMaxY] : null;
   if (ref && x !== null && y !== null) {
-    components.push({ ref, x, y, bbox, layer });
+    components.push({ ref, x, y, bbox, pad_bbox, layer });
   }
 }
+
+let board_circle = null;
+let bMinX = Infinity, bMinY = Infinity, bMaxX = -Infinity, bMaxY = -Infinity;
+try {
+  if (eda.pcb_PrimitivePolyline && typeof eda.pcb_PrimitivePolyline.getAll === 'function') {
+    const pls11 = (await eda.pcb_PrimitivePolyline.getAll()) || [];
+    for (const pl of pls11) {
+      const lyr = readNum(rd(pl, 'getState_Layer', 'layer', null));
+      if (lyr !== 11) continue;
+      const pid = rd(pl, 'getState_PrimitiveId', 'primitiveId', null);
+      const poly = rd(pl, 'getState_Polygon', 'polygon', null);
+      const raw = poly && poly.polygon ? poly.polygon : (poly && typeof poly.getSource === 'function' ? poly.getSource() : poly);
+      if (Array.isArray(raw) && raw.length >= 4 && raw[0] === 'CIRCLE' && typeof raw[1] === 'number' && typeof raw[2] === 'number' && typeof raw[3] === 'number') {
+        board_circle = { cx: raw[1], cy: raw[2], r: raw[3] };
+      }
+      if (pid && eda.pcb_Primitive && typeof eda.pcb_Primitive.getPrimitivesBBox === 'function') {
+        const b = await eda.pcb_Primitive.getPrimitivesBBox([pid]);
+        if (b && typeof b.minX === 'number') {
+          bMinX = Math.min(bMinX, b.minX); bMinY = Math.min(bMinY, b.minY);
+          bMaxX = Math.max(bMaxX, b.maxX); bMaxY = Math.max(bMaxY, b.maxY);
+        }
+      }
+    }
+  }
+  for (const ln of rawLines) {
+    const lyr = readNum(rd(ln, 'getState_Layer', 'layer', null));
+    if (lyr !== 11) continue;
+    const sx = readNum(rd(ln, 'getState_StartX', 'startX', null));
+    const sy = readNum(rd(ln, 'getState_StartY', 'startY', null));
+    const ex = readNum(rd(ln, 'getState_EndX', 'endX', null));
+    const ey = readNum(rd(ln, 'getState_EndY', 'endY', null));
+    if (sx !== null && ex !== null && sy !== null && ey !== null) {
+      bMinX = Math.min(bMinX, sx, ex); bMaxX = Math.max(bMaxX, sx, ex);
+      bMinY = Math.min(bMinY, sy, ey); bMaxY = Math.max(bMaxY, sy, ey);
+    }
+  }
+} catch (e) {}
+const board_bbox = Number.isFinite(bMinX) ? [bMinX, bMinY, bMaxX, bMaxY] : null;
 
 const silk_attrs = [];
 if (eda.pcb_PrimitiveAttribute && typeof eda.pcb_PrimitiveAttribute.getAll === 'function') {
@@ -581,6 +697,8 @@ return {
   complete_topology: true,
   holes,
   components,
+  board_circle,
+  board_bbox,
   tracks,
   lines: lines_td,
   polylines,
@@ -596,6 +714,25 @@ return {
   silk_strings
 };
 """
+
+
+def load_placement_rules():
+    data = json.loads(RULES_PATH.read_text(encoding="utf-8"))
+    cfg = data.get("pcb", {}).get("placement")
+    if not isinstance(cfg, dict):
+        raise ValueError("data/design-rules.json 缺少 pcb.placement 配置")
+    required = (
+        "check_component_overlap",
+        "component_overlap_tol_mm",
+        "min_component_clearance_warn_mm",
+        "check_board_outline",
+        "board_outline_out_tol_mm",
+        "board_edge_warn_mm",
+    )
+    missing = [k for k in required if k not in cfg]
+    if missing:
+        raise ValueError(f"data/design-rules.json 的 pcb.placement 缺少字段：{missing}")
+    return cfg
 
 
 def load_routing_rules():
@@ -1965,6 +2102,171 @@ def check_diff_pairs(routing_data, cfg, rules_data=None, explicit_pairs=None):
     }
 
 
+def _norm_box(bb, scale):
+    if isinstance(bb, list) and len(bb) == 4 and all(_is_num(v) for v in bb):
+        x0, y0, x1, y1 = (float(v) * scale for v in bb)
+        return (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+    return None
+
+
+def check_component_overlaps(comp_data, pcfg=None):
+    """零配置全板器件全包络防重叠与板框越界硬守卫（PC-08）。"""
+    if pcfg is None:
+        pcfg = load_placement_rules()
+    if not isinstance(comp_data, dict) or not isinstance(comp_data.get("components"), list):
+        raise ValueError("器件输入缺少 components 数组")
+    unit = comp_data.get("unit", "pcb_mil")
+    if unit not in ("pcb_mil", "mm"):
+        raise ValueError(f"不支持的坐标单位：{unit}（仅支持 pcb_mil 或 mm）")
+    scale = 0.0254 if unit == "pcb_mil" else 1.0
+
+    ov_tol = float(pcfg["component_overlap_tol_mm"])
+    tight_warn = float(pcfg["min_component_clearance_warn_mm"])
+    out_tol = float(pcfg["board_outline_out_tol_mm"])
+    edge_warn = float(pcfg["board_edge_warn_mm"])
+
+    parsed = []
+    seen_refs = set()
+    missing_bbox = []
+    for idx, c in enumerate(comp_data["components"]):
+        if not isinstance(c, dict) or not isinstance(c.get("ref"), str) or not c["ref"].strip():
+            raise ValueError(f"components[{idx}] 缺少有效 ref")
+        ref = c["ref"].strip()
+        if ref in seen_refs:
+            raise ValueError(f"components 中存在重复位号：{ref}")
+        seen_refs.add(ref)
+        bb = _norm_box(c.get("bbox"), scale)
+        pbb = _norm_box(c.get("pad_bbox"), scale)
+        if bb is not None and pbb is not None:
+            bb = (min(bb[0], pbb[0]), min(bb[1], pbb[1]), max(bb[2], pbb[2]), max(bb[3], pbb[3]))
+        elif bb is None and pbb is not None:
+            bb = pbb
+        if bb is None:
+            missing_bbox.append(ref)
+            continue
+        lyr = c.get("layer")
+        layer = int(lyr) if isinstance(lyr, (int, float)) and not isinstance(lyr, bool) else 1
+        parsed.append({"ref": ref, "layer": layer, "bbox": bb, "pad_bbox": pbb})
+
+    if comp_data["components"] and not parsed:
+        raise ValueError(f"器件列表缺少有效全包络 bbox，无法判定重叠（缺 bbox：{missing_bbox[:5]}）")
+
+    violations = []
+    warnings = []
+    overlap_cnt = 0
+    pad_overlap_cnt = 0
+    out_cnt = 0
+    min_gap_mm = None
+
+    if bool(pcfg.get("check_component_overlap", True)):
+        for i in range(len(parsed)):
+            a = parsed[i]
+            a0, a1, a2, a3 = a["bbox"]
+            for j in range(i + 1, len(parsed)):
+                b = parsed[j]
+                if a["layer"] != b["layer"]:
+                    continue
+                b0, b1, b2, b3 = b["bbox"]
+                ox = min(a2, b2) - max(a0, b0)
+                oy = min(a3, b3) - max(a1, b1)
+                if ox > ov_tol and oy > ov_tol:
+                    overlap_cnt += 1
+                    pad_hit = False
+                    if a["pad_bbox"] is not None and b["pad_bbox"] is not None:
+                        pa0, pa1, pa2, pa3 = a["pad_bbox"]
+                        pb0, pb1, pb2, pb3 = b["pad_bbox"]
+                        if (min(pa2, pb2) - max(pa0, pb0)) > ov_tol and (min(pa3, pb3) - max(pa1, pb1)) > ov_tol:
+                            pad_hit = True
+                            pad_overlap_cnt += 1
+                    tag = "焊盘区直接叠压" if pad_hit else "全包络/本体丝印重叠"
+                    violations.append({
+                        "severity": "BLOCK",
+                        "code": "PCB.PLACE.COMPONENT_OVERLAP",
+                        "layer": a["layer"],
+                        "ref_a": a["ref"],
+                        "ref_b": b["ref"],
+                        "overlap_w_mm": round(ox, 3),
+                        "overlap_h_mm": round(oy, 3),
+                        "pad_overlap": pad_hit,
+                        "detail": f"层 {a['layer']} 器件 {a['ref']} ↔ {b['ref']} 发生{tag}（重叠 {ox:.2f} × {oy:.2f} mm）",
+                    })
+                    min_gap_mm = 0.0
+                else:
+                    dx = max(0.0, a0 - b2, b0 - a2)
+                    dy = max(0.0, a1 - b3, b1 - a3)
+                    gap = math.hypot(dx, dy)
+                    if min_gap_mm is None or gap < min_gap_mm:
+                        min_gap_mm = gap
+                    if gap < tight_warn:
+                        warnings.append({
+                            "severity": "WARN",
+                            "code": "PCB.PLACE.TIGHT_CLEARANCE",
+                            "layer": a["layer"],
+                            "ref_a": a["ref"],
+                            "ref_b": b["ref"],
+                            "clearance_mm": round(gap, 3),
+                            "min_warn_mm": tight_warn,
+                            "detail": f"层 {a['layer']} 器件 {a['ref']} ↔ {b['ref']} 全包络净距仅 {gap:.3f}mm < {tight_warn:.2f}mm（防贴片吸嘴干涉/连锡）",
+                        })
+
+    if bool(pcfg.get("check_board_outline", True)):
+        bcir = comp_data.get("board_circle")
+        bbox_board = _norm_box(comp_data.get("board_bbox"), scale)
+        has_circle = (
+            isinstance(bcir, dict)
+            and _is_num(bcir.get("cx"))
+            and _is_num(bcir.get("cy"))
+            and _is_num(bcir.get("r"))
+            and float(bcir["r"]) > 0.0
+        )
+        for a in parsed:
+            a0, a1, a2, a3 = a["bbox"]
+            if has_circle:
+                cx, cy, rad = float(bcir["cx"]) * scale, float(bcir["cy"]) * scale, float(bcir["r"]) * scale
+                max_r = max(math.hypot(px - cx, py - cy) for px in (a0, a2) for py in (a1, a3))
+                margin = rad - max_r
+            elif bbox_board is not None:
+                bx0, by0, bx1, by1 = bbox_board
+                margin = min(a0 - bx0, bx1 - a2, a1 - by0, by1 - a3)
+            else:
+                continue
+            if margin < -out_tol:
+                out_cnt += 1
+                violations.append({
+                    "severity": "BLOCK",
+                    "code": "PCB.PLACE.OUT_OF_BOARD",
+                    "layer": a["layer"],
+                    "ref": a["ref"],
+                    "overhang_mm": round(-margin, 3),
+                    "detail": f"器件 {a['ref']} 全包络超出板框 {-margin:.2f}mm（> 容差 {out_tol:.2f}mm）",
+                })
+            elif margin < edge_warn:
+                warnings.append({
+                    "severity": "WARN",
+                    "code": "PCB.PLACE.NEAR_BOARD_EDGE",
+                    "layer": a["layer"],
+                    "ref": a["ref"],
+                    "edge_margin_mm": round(margin, 3),
+                    "warn_mm": edge_warn,
+                    "detail": f"器件 {a['ref']} 全包络距板边仅 {margin:.2f}mm < {edge_warn:.2f}mm（若非贴边接插件请内缩防铣边伤件）",
+                })
+
+    overall = "BLOCK" if violations else ("PASS_WITH_WARN" if warnings else "PASS")
+    return {
+        "overall": overall,
+        "component_count": len(parsed),
+        "missing_bbox_count": len(missing_bbox),
+        "overlap_count": overlap_cnt,
+        "pad_overlap_count": pad_overlap_cnt,
+        "out_of_board_count": out_cnt,
+        "min_clearance_mm": round(min_gap_mm, 3) if min_gap_mm is not None else None,
+        "violation_count": len(violations),
+        "warning_count": len(warnings),
+        "violations": violations,
+        "warnings": warnings,
+    }
+
+
 def check_placement_constraints(comp_data, rules_data):
     """按声明的 near(<=max_mm) / apart(>=min_mm) 规则确定性校验器件布局距离。"""
     if not isinstance(comp_data, dict) or not isinstance(comp_data.get("components"), list):
@@ -2613,6 +2915,120 @@ def check_silkscreen(raw, silk_cfg):
     }
 
 
+def audit_pcb_all(
+    board_data,
+    baseline=None,
+    placement_rules=None,
+    power_rules=None,
+    diff_rules=None,
+    explicit_pairs=None,
+    exempt_nets=None,
+    allow_right_angle=False,
+    routing_cfg=None,
+    placement_cfg=None,
+    silk_cfg=None,
+):
+    """P4 一键七维综合守卫：基于统一全板快照联动机械孔、防重叠、块级布局、布线、差分对、电源线宽与丝印。"""
+    rcfg = routing_cfg if routing_cfg is not None else load_routing_rules()
+    pcfg = placement_cfg if placement_cfg is not None else load_placement_rules()
+    scfg = silk_cfg if silk_cfg is not None else load_silkscreen_rules()
+    gates = {}
+    reports = {}
+
+    if baseline is not None:
+        h_rep = verify_holes(baseline, board_data, rcfg)
+        reports["verify_holes"] = h_rep
+        gates["verify_holes"] = {
+            "status": h_rep["overall"],
+            "blocks": h_rep["issue_count"] if h_rep["overall"] == "BLOCK" else 0,
+            "warnings": 0,
+            "summary": f"机械孔 {h_rep['matched_count']}/{h_rep['baseline_count']}",
+        }
+    else:
+        gates["verify_holes"] = {"status": "SKIPPED", "blocks": 0, "warnings": 0, "summary": "未传 --baseline"}
+
+    ov_rep = check_component_overlaps(board_data, pcfg)
+    reports["check_overlaps"] = ov_rep
+    gates["check_overlaps"] = {
+        "status": ov_rep["overall"],
+        "blocks": ov_rep["violation_count"],
+        "warnings": ov_rep["warning_count"],
+        "summary": f"{ov_rep['component_count']} 颗器件（重叠 {ov_rep['overlap_count']} 对，出板框 {ov_rep['out_of_board_count']} 颗）",
+    }
+
+    if placement_rules is not None:
+        pl_rep = check_placement_constraints(board_data, placement_rules)
+        reports["check_placement"] = pl_rep
+        gates["check_placement"] = {
+            "status": pl_rep["overall"],
+            "blocks": pl_rep["violation_count"],
+            "warnings": 0,
+            "summary": f"{pl_rep['rule_count']} 条块级约束（违例 {pl_rep['violation_count']}）",
+        }
+    else:
+        gates["check_placement"] = {"status": "SKIPPED", "blocks": 0, "warnings": 0, "summary": "未传 --placement-rules"}
+
+    rt_rep = check_routing_angles(board_data, rcfg, exempt_nets=exempt_nets, allow_right_angle=allow_right_angle)
+    reports["check_routing"] = rt_rep
+    gates["check_routing"] = {
+        "status": rt_rep["overall"],
+        "blocks": len(rt_rep.get("violations") or []),
+        "warnings": len(rt_rep.get("warnings") or []),
+        "summary": (
+            f"{rt_rep['segment_count']} 段（锐角 {rt_rep['acute_angle_count']}/直角 {rt_rep['right_angle_count']}/"
+            f"斜线 {rt_rep['non_45_angle_count']}/残线 {rt_rep['dangling_stub_count']}）"
+        ),
+    }
+
+    dp_rep = check_diff_pairs(board_data, rcfg, rules_data=diff_rules, explicit_pairs=explicit_pairs)
+    reports["check_diff_pairs"] = dp_rep
+    gates["check_diff_pairs"] = {
+        "status": dp_rep["overall"],
+        "blocks": dp_rep["violation_count"],
+        "warnings": dp_rep["warning_count"],
+        "summary": f"{dp_rep['pair_count']} 对差分对（违例 {dp_rep['violation_count']}）",
+    }
+
+    if power_rules is not None:
+        pw_rep = check_power_widths(board_data, power_rules, rcfg)
+        reports["check_power_widths"] = pw_rep
+        gates["check_power_widths"] = {
+            "status": pw_rep["overall"],
+            "blocks": pw_rep["violation_count"],
+            "warnings": pw_rep.get("warning_count", 0),
+            "summary": f"{pw_rep['net_count']} 个电源网（违例 {pw_rep['violation_count']}）",
+        }
+    else:
+        gates["check_power_widths"] = {"status": "SKIPPED", "blocks": 0, "warnings": 0, "summary": "未传 --power-rules"}
+
+    if "silk_attrs" in board_data or "silk_strings" in board_data:
+        sk_rep = check_silkscreen(board_data, scfg)
+        reports["check_silkscreen"] = sk_rep
+        gates["check_silkscreen"] = {
+            "status": sk_rep["overall"],
+            "blocks": 0,
+            "warnings": sk_rep["warning_count"],
+            "summary": f"位号 {sk_rep['counts']['silk_attrs']} / 文字 {sk_rep['counts']['silk_strings']}（WARN={sk_rep['warning_count']}）",
+        }
+    else:
+        gates["check_silkscreen"] = {"status": "SKIPPED", "blocks": 0, "warnings": 0, "summary": "离线快照无丝印字段"}
+
+    active_statuses = [g["status"] for g in gates.values() if g["status"] != "SKIPPED"]
+    if "BLOCK" in active_statuses:
+        overall = "BLOCK"
+    elif "PASS_WITH_WARN" in active_statuses:
+        overall = "PASS_WITH_WARN"
+    else:
+        overall = "PASS"
+    return {
+        "overall": overall,
+        "block_count": sum(g["blocks"] for g in gates.values()),
+        "warning_count": sum(g["warnings"] for g in gates.values()),
+        "gates": gates,
+        "reports": reports,
+    }
+
+
 def _fetch_live(js_template):
     res = bc.execute(js_template.replace("__PCB__", str(DOC_TYPE_PCB)))
     if not isinstance(res, dict):
@@ -2663,9 +3079,14 @@ def main(argv=None):
     cp.add_argument("--json-out", help="完整全板检查报告输出路径")
     cp.add_argument("--overwrite", action="store_true", help="允许覆盖已有报告文件")
 
-    pp = sub.add_parser("check-placement", help="按块级 near/apart 规则确定性校验器件布局距离")
-    pp.add_argument("--rules", required=True, help="块级距离规则 JSON（rules:[{id,type,ref_a,ref_b,max_mm|min_mm}]）")
-    pp.add_argument("--input", help="离线器件坐标 JSON（不传则经内置 CLI 读取当前 PCB）")
+    ovp = sub.add_parser("check-overlaps", help="零配置全板器件全包络防重叠与板框越界硬守卫（弥补原生 DRC 不检器件碰撞盲区，PC-08）")
+    ovp.add_argument("--input", help="离线器件或 board_snapshot JSON（不传则经内置 CLI 读取当前 PCB）")
+    ovp.add_argument("--json-out", help="完整检查报告输出路径")
+    ovp.add_argument("--overwrite", action="store_true", help="允许覆盖已有报告文件")
+
+    pp = sub.add_parser("check-placement", help="全板器件防重叠/板框硬守卫 + 可选块级 near/apart 距离约束校验")
+    pp.add_argument("--rules", help="可选：块级距离规则 JSON（rules:[{id,type,ref_a,ref_b,max_mm|min_mm}]）；省略时仍执行零配置全板防重叠检查")
+    pp.add_argument("--input", help="离线器件或 board_snapshot JSON（不传则经内置 CLI 读取当前 PCB）")
     pp.add_argument("--json-out", help="完整检查报告输出路径")
     pp.add_argument("--overwrite", action="store_true", help="允许覆盖已有报告文件")
 
@@ -2686,6 +3107,18 @@ def main(argv=None):
     sk.add_argument("--input", help="离线全板快照 JSON（不传则经内置 CLI 读取当前 PCB）")
     sk.add_argument("--json-out", help="完整检查报告输出路径")
     sk.add_argument("--overwrite", action="store_true", help="允许覆盖已有报告文件")
+
+    aa = sub.add_parser("audit-all", help="P4 一键七维综合守卫（复用 snapshot-board 或单次拉取，同时执行机械孔/防重叠/布局/布线/差分对/电源线宽/丝印全检）")
+    aa.add_argument("--input", help="可选：snapshot-board 生成的全板统一快照 JSON（不传则经内置 CLI 单次拉取）")
+    aa.add_argument("--baseline", help="可选：snapshot 生成的机械孔基线 JSON")
+    aa.add_argument("--placement-rules", help="可选：G1 块级布局距离规则 JSON")
+    aa.add_argument("--power-rules", help="可选：G1 电源最小线宽与过孔规则 JSON")
+    aa.add_argument("--diff-rules", help="可选：差分对规则 JSON")
+    aa.add_argument("--pairs", help="可选：逗号分隔差分对，如 '485A:485B'")
+    aa.add_argument("--exempt-nets", help="可选：工程豁免网络列表")
+    aa.add_argument("--allow-right-angle", action="store_true", help="低速板将 90° L 形直角降级为 WARN")
+    aa.add_argument("--json-out", help="完整综合审计报告输出路径")
+    aa.add_argument("--overwrite", action="store_true", help="允许覆盖已有报告文件")
 
     a = ap.parse_args(argv)
     try:
@@ -2728,19 +3161,101 @@ def main(argv=None):
             for it in rep["issues"]:
                 print(f"  - [{it['code']}] {it['detail']}")
             return 1
-        if a.cmd == "check-placement":
-            rules_data = json.loads(Path(a.rules).read_text(encoding="utf-8"))
+        if a.cmd == "check-overlaps":
+            pcfg = load_placement_rules()
             comp_data = json.loads(Path(a.input).read_text(encoding="utf-8")) if a.input else _fetch_live(LIVE_COMPONENTS_JS)
-            rep = check_placement_constraints(comp_data, rules_data)
+            rep = check_component_overlaps(comp_data, pcfg)
             if a.json_out:
                 _write_json(a.json_out, rep, overwrite=a.overwrite)
-            if rep["overall"] == "PASS":
-                print(f"PASS  全部 {rep['rule_count']} 条布局距离约束通过")
+            if rep["overall"] in ("PASS", "PASS_WITH_WARN"):
+                gap_s = f"，全局最小净距 {rep['min_clearance_mm']}mm" if rep["min_clearance_mm"] is not None else ""
+                print(f"{rep['overall']}  全板 {rep['component_count']} 颗器件零重叠、零越界{gap_s}（WARN={rep['warning_count']}）")
+                for w in rep["warnings"][:15]:
+                    print(f"  - [WARN][{w['code']}] {w['detail']}")
                 return 0
-            print(f"BLOCK 布局距离约束违例 {rep['violation_count']}/{rep['rule_count']} 项")
-            for v in rep["violations"]:
-                print(f"  - [{v['code']}] {v['id']}：{v['detail']}")
+            print(f"BLOCK 检出器件全包络重叠 {rep['overlap_count']} 对（其中焊盘直接叠压 {rep['pad_overlap_count']} 对）、出板框 {rep['out_of_board_count']} 颗")
+            for v in rep["violations"][:25]:
+                print(f"  - [{v['code']}] {v['detail']}")
+            for w in rep["warnings"][:10]:
+                print(f"  - [WARN][{w['code']}] {w['detail']}")
             return 1
+        if a.cmd == "check-placement":
+            pcfg = load_placement_rules()
+            comp_data = json.loads(Path(a.input).read_text(encoding="utf-8")) if a.input else _fetch_live(LIVE_COMPONENTS_JS)
+            has_bbox = any(isinstance(c, dict) and (c.get("bbox") is not None or c.get("pad_bbox") is not None) for c in (comp_data.get("components") or []))
+            ov_rep = check_component_overlaps(comp_data, pcfg) if (has_bbox or not a.rules) else None
+            rule_rep = None
+            if a.rules:
+                rules_data = json.loads(Path(a.rules).read_text(encoding="utf-8"))
+                rule_rep = check_placement_constraints(comp_data, rules_data)
+            combined_violations = []
+            combined_warnings = []
+            if ov_rep:
+                combined_violations.extend(ov_rep["violations"])
+                combined_warnings.extend(ov_rep["warnings"])
+            if rule_rep:
+                combined_violations.extend(rule_rep["violations"])
+            overall = "BLOCK" if combined_violations else ("PASS_WITH_WARN" if combined_warnings else "PASS")
+            out_rep = {
+                "overall": overall,
+                "overlap_check": ov_rep,
+                "rule_check": rule_rep,
+                "rule_count": rule_rep["rule_count"] if rule_rep else 0,
+                "violation_count": len(combined_violations),
+                "warning_count": len(combined_warnings),
+                "violations": combined_violations,
+                "warnings": combined_warnings,
+            }
+            if a.json_out:
+                _write_json(a.json_out, out_rep, overwrite=a.overwrite)
+            if overall in ("PASS", "PASS_WITH_WARN"):
+                r_msg = f"全部 {rule_rep['rule_count']} 条布局距离约束通过" if rule_rep else "零配置全板防重叠检查通过"
+                ov_msg = f"；全板 {ov_rep['component_count']} 颗器件零重叠" if (ov_rep and rule_rep) else ""
+                print(f"{overall}  {r_msg}{ov_msg}（WARN={len(combined_warnings)}）")
+                for w in combined_warnings[:15]:
+                    print(f"  - [WARN][{w['code']}] {w['detail']}")
+                return 0
+            print(f"BLOCK 布局守卫检出 {len(combined_violations)} 项阻断违例")
+            for v in combined_violations[:25]:
+                rid_s = f" {v['id']}：" if v.get("id") else " "
+                print(f"  - [{v['code']}]{rid_s}{v['detail']}")
+            return 1
+        if a.cmd == "audit-all":
+            pcfg = load_placement_rules()
+            scfg = load_silkscreen_rules()
+            board_data = json.loads(Path(a.input).read_text(encoding="utf-8")) if a.input else _fetch_live(LIVE_BOARD_SNAPSHOT_JS)
+            base = json.loads(Path(a.baseline).read_text(encoding="utf-8")) if a.baseline else None
+            pl_rules = json.loads(Path(a.placement_rules).read_text(encoding="utf-8")) if a.placement_rules else None
+            pw_rules = json.loads(Path(a.power_rules).read_text(encoding="utf-8")) if a.power_rules else None
+            dp_rules = json.loads(Path(a.diff_rules).read_text(encoding="utf-8")) if a.diff_rules else None
+            pairs_arg = None
+            if a.pairs:
+                pairs_arg = []
+                for item in str(a.pairs).split(","):
+                    if ":" not in item:
+                        raise ValueError(f"--pairs 格式应为 NET_P:NET_N，收到：{item}")
+                    np_name, nn_name = (s.strip() for s in item.split(":", 1))
+                    pairs_arg.append({"name": f"{np_name}/{nn_name}", "net_p": np_name, "net_n": nn_name})
+            exempt_nets = {n.strip() for n in str(a.exempt_nets).split(",") if n.strip()} if a.exempt_nets else None
+            rep = audit_pcb_all(
+                board_data,
+                baseline=base,
+                placement_rules=pl_rules,
+                power_rules=pw_rules,
+                diff_rules=dp_rules,
+                explicit_pairs=pairs_arg,
+                exempt_nets=exempt_nets,
+                allow_right_angle=bool(a.allow_right_angle),
+                routing_cfg=cfg,
+                placement_cfg=pcfg,
+                silk_cfg=scfg,
+            )
+            if a.json_out:
+                _write_json(a.json_out, rep, overwrite=a.overwrite)
+            print(f"{rep['overall']}  PCB 一键七维综合守卫｜BLOCK={rep['block_count']} / WARN={rep['warning_count']}")
+            for gname, ginfo in rep["gates"].items():
+                print(f"  - [{ginfo['status']:14s}] {gname:18s}｜{ginfo['summary']}（BLOCK={ginfo['blocks']}, WARN={ginfo['warnings']}）")
+            return 0 if rep["overall"] in ("PASS", "PASS_WITH_WARN") else 1
         if a.cmd == "check-diff-pairs":
             raw = json.loads(Path(a.input).read_text(encoding="utf-8")) if a.input else _fetch_live(LIVE_ROUTING_JS)
             rules_data = json.loads(Path(a.rules).read_text(encoding="utf-8")) if a.rules else None

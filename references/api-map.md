@@ -19,10 +19,10 @@
 | S2（画布回退） | 放置器件 / 连线 / 引脚 / BBox | `sch_PrimitiveComponent.create(...)`、`createNetFlag(type, net, x, y, rot)`（地符号 `type` 须传 `'Ground'` 勿传 `'GND'`，方向见 SC-08/SC-09）、`getAllPinsByPrimitiveId(id)`、`sch_Primitive.getPrimitivesBBox([id])`、`sch_PrimitiveWire.create(line, net)`（仅主干传一次 `net`，已有 netflag 省略，见 SC-07）、`sch_Primitive*.getAll()` |
 | S3 | 原理图原生 ERC 与网表 | `sch_Drc.check(false, false, true)`（必须三参返回详情列表；删建导线后须在独立 eval 或 `save()` 后复核，见 SC-07）、`sch_Netlist.getNetlist()`（用于核对 SCH↔PCB 网表同步，见 SC-06） |
 | P1 | 读/写 PCB 规则 | `pcb_Drc.getAllRuleConfigurations(true)`、`getCurrentRuleConfiguration()`、`getCurrentRuleConfigurationName()`、`overwriteCurrentRuleConfiguration(cfg)`、`createNetClass(...)`、`createDifferentialPair(...)` |
-| P2 | 原理图→PCB / 布局 | `pcb_Document.importChanges(uuid)`、`pcb_Primitive.getPrimitivesBBox([id])`、`autoLayout()`（先 `typeof`） |
+| P2 | 原理图→PCB / 布局 | `pcb_Document.importChanges(undefined, true)`（强同步并刷新网表，见 SC-06）、`pcb_Primitive.getPrimitivesBBox([id])`、`autoLayout()`（先 `typeof`） |
 | P2/P3 | PCB 图元与铺铜创建/重建 | `pcb_PrimitiveComponent / Line / Polyline / Via / Pad / Pour .getAll()、create、modify、delete`（删锁定线先 `modify(id, {primitiveLock:false})`；同网同层同宽共线 `create` 会自动合并，见 PC-05）；创建铺铜 `pcb_PrimitivePour.create(net, layer, complexPolygon, 'solid', false, name, priority, lineWidth, false)`（去孤岛后必跑 `drc_check.py` 防孤孔断网，见 PC-07）；重建铺铜用 **`pcb_PrimitivePour.rebuildAllCopperRegions()`** / `rebuildCopperRegionsByLayer(layer)`（勿直接 `return` 其返回值，含数十 KB 多边形，见 PC-04） |
 | P2 | 板框/多边形 | `pcb_PrimitivePolyline.create(net, layer, polygon, lineWidth)`、`pcb_MathPolygon.createPolygon([...])` |
-| P3 | 布线与清线 | `pcb_Document.autoRouting(props)`（900s 硬上限）、`clearRouting(type)`（用前须 `pcb_routing_guard.py snapshot` 护孔） |
+| P3 | 清线与手动布线 | `clearRouting(type)`（用前须 `pcb_routing_guard.py snapshot` 护孔；全流程仅手工调用 `pcb_PrimitiveVia.create` + `pcb_PrimitiveLine.create`，跨层须先孔后线见 PC-10；**永久禁 `autoRouting`/`startAutoRouting` 见 PC-09**） |
 | P4/M1 | PCB 严格 DRC | `pcb_Drc.check(true, false, true)`（verbose=true 返回分类数组） |
 | M1/M2 | 制造文件导出 | `pcb_ManufactureData.getGerberFile(...)`、`getBomFile('BOM','csv')`、`getPickAndPlaceFile('CPL','csv','mm')` |
 | 通用 | 修改图元状态 | PCB 用 `prim.toAsync()` → `setState_*()` → `done()`；SCH 移动普通器件优先画布 **`sch_PrimitiveComponent.modify(id, {x, y})`**（完好保留封装/BOM，避开 Source `update` SC-01 坑）；旋转/移动电源/地 `netflag` 用 `prim.toAsync()` → `setState_Rotation()/setState_X()` → `done()` |
@@ -30,6 +30,7 @@
 ## 永久禁用与默认拦截（红线）
 
 - **下单接口（永久拦截）**：`pcb_ManufactureData.placePcbOrder / placeSmtComponentsOrder / placeComponentsOrder`、`sch_ManufactureData.placeComponentsOrder / placeSmtComponentsOrder` —— `cli_client.py` 发送前硬拦截。
+- **自动布线接口（PC-09 永久拦截）**：`pcb_Document.autoRouting`、`startAutoRouting` —— `cli_client.py` 发送前硬拦截，PCB 走线必须由工程师/Agent 按规则逐网规划并手动落线。
 - **卡死导出接口（BR-06 默认拦截）**：`getPdfFile`、`getSvgFile`、`getPngFile`、`getDxfFile`、`getExportDocumentFile` —— 实测可致 EDA 失联；需离线可视化预览改用 `pcb_routing_guard.py snapshot-board` + `render-svg`。
 
 ---
@@ -100,6 +101,7 @@ const out = pads.slice(0, 200).map(p => ({
 }));
 return { padCount: pads.length, sample: out };
 // 整板建议直接运行：python $S/scripts/pcb_routing_guard.py snapshot-board --out board.json
+// 离线七维一键守卫：python $S/scripts/pcb_routing_guard.py audit-all --input board.json --baseline mech.json
 ```
 
 ### 3. PCB：按 `hw_calc.py route-path` 顶点批量画 45° 走线 / 解锁删线 / 安全重建铺铜
@@ -107,7 +109,7 @@ return { padCount: pads.length, sample: out };
 // 1) 解锁再删锁定铜线（PC-05）
 await eda.pcb_PrimitiveLine.modify(oldLineId, { primitiveLock: false });
 await eda.pcb_PrimitiveLine.delete(oldLineId);
-// 2) 按 hw_calc.py route-path 输出的 segments_mil 批量创建走线（单批 <=15 段，BR-03）
+// 2) 跨层走线须严格“先孔后线”（PC-10）：先 create Via，再以过孔中心为端点画 Top/Bottom 铜线（单批 <=15 段，BR-03）
 const segsMil = [[100, 100, 120, 100], [120, 100, 140, 120], [140, 120, 140, 200]];
 for (const [x1, y1, x2, y2] of segsMil) {
   await eda.pcb_PrimitiveLine.create('3V3', 1, x1, y1, x2, y2, 12); // width=12mil

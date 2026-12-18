@@ -39,21 +39,21 @@
 4. 保存规则配置快照作为证据；规则被放宽会让 DRC 一并放宽，**所以 DRC 通过不等于满足工艺**。
 5. **规则门禁（在线一步到位 / 离线均支持）**：
    ```bash
-   # 推荐：在线一键直读当前 PCB 规则并落盘留证
-   python $S/scripts/rules_check.py --live --process process.json --save-config rules.json
+   # 推荐：在线一键直读当前 PCB 规则、落盘留证并输出《P3 布线硬约束速查卡》
+   python $S/scripts/rules_check.py --live --process process.json --save-config rules.json --json-out constraints.json
 
    # 离线 / 调试：先 dump JS 再 exec 后复核
    python $S/scripts/rules_check.py --dump-js > rules.js
    python $S/scripts/cli_client.py exec rules.js --out rules.json
-   python $S/scripts/rules_check.py --config rules.json --process process.json
+   python $S/scripts/rules_check.py --config rules.json --process process.json --json-out constraints.json
    ```
-   它把规则里的线宽/线距/焊盘距/板边/过孔/孔距/阻焊扩展下限当作"实测值"，按三档对照嘉立创工艺：低于极限→BLOCK，介于极限与建议→WARN；同时自动回读原生差分对等长容差、自定义网络类与爬电规则。官方三套预设自测全 PASS——**前提是声明的 `layers` 与 `copper_oz` 与该预设的层别一致**。注意这检查的是**规则值**，不是设计实际值；设计实际是否违规由 EDA 原生 DRC 负责。
+   它把规则里的线宽/线距/焊盘距/板边/过孔/孔距/阻焊扩展下限当作"实测值"，按三档对照嘉立创工艺：低于极限→BLOCK，介于极限与建议→WARN；同时自动回读原生差分对等长容差、自定义网络类与爬电规则，并打印/落盘《P3 布线硬约束速查卡》（最严铜间距/最小线宽/过孔规格/差分对列表）。官方三套预设自测全 PASS——**前提是声明的 `layers` 与 `copper_oz` 与该预设的层别一致**。注意这检查的是**规则值**，不是设计实际值；设计实际是否违规由 EDA 原生 DRC 负责。
 
 ## 4. 与 P2–P4 的接口（板框/槽孔与规则衔接）
 
 - 布局分区、机械孔白名单、45° 走线守卫、电源线宽审计与铺铜重载收尾详见 `pcb-placement.md`；本节仅补充与板厂规则直接绑定的硬接口：
-- `autoLayout` 调用前须先 `typeof` 判断；`autoRouting` 内部有 900s 硬上限（BR-04），大板分网络批次。
-- 评审（G4）须以 `drc_check.py` 记录实际规则预设名并将 `Connection Error` 清零，再配 `gerber_guard.py` 独立复核。
+- `autoLayout` 调用前须先 `typeof` 判断；**永久严禁调用 `autoRouting` / `startAutoRouting`**（`PC-09` / `BR-04`，`cli_client.py` 发送前硬红线拦截），PCB 全部走线须按《P3 布线硬约束速查卡》逐网手动规划布线。
+- 评审（G4）须先跑 `pcb_routing_guard.py audit-all` 七维守卫（含 `check-overlaps` 全包络零重叠）与 `drc_check.py` 记录实际规则预设名并将 `Connection Error` 清零，再配 `gerber_guard.py` 独立复核。
 - 板框用 11 层 Polyline；槽孔用挖槽区域；有铜槽最小宽 双面 0.5 / 多层 0.35mm，无铜槽 1.0mm。
 
 > **上条数值来自 `data/*.json`（`data/jlc-pcb-capabilities.json`），人读表不得手改**；改动规范必须改数据文件后重跑 `scripts/spec_check.py --validate-data`。
@@ -70,4 +70,4 @@
 
 ## 6. 边界
 
-线距、焊盘距、丝印字高等**几何检查由 EDA 自身 DRC 负责**；阻焊桥、铜到板边、过孔外径/孔环/孔边距、丝印到焊盘由 `gerber_guard` 从 Gerber 离线反推；机械孔完整性、块级距离、短线正交/45° 短切角/零锐角/零直角、电源最小线宽与 PCB 丝印朝向/遮挡/接口引脚标注由 `pcb_routing_guard` 校验；IPC-2221 载流线宽与基础热耗裕量由 `hw_calc.py` 确定性估算。精确受控阻抗求解、3D 电磁场/SI/EMC 与热流场仿真仍需板厂阻抗计算器、专业仿真工具与实测，不得在报告中宣称“已仿真认证”。
+线距、焊盘距、丝印字高等**几何检查由 EDA 自身 DRC 负责**；阻焊桥、铜到板边、过孔外径/孔环/孔边距、丝印到焊盘由 `gerber_guard` 从 Gerber 离线反推；机械孔完整性、同层器件全包络零重叠与板框越界（`check-overlaps`）、块级距离、短线正交/45° 短切角/零锐角/零直角、差分对、电源最小线宽与 PCB 丝印朝向/遮挡/接口引脚标注由 `pcb_routing_guard`（支持 `audit-all` 七维一键验收）校验；IPC-2221 载流线宽与基础热耗裕量由 `hw_calc.py` 确定性估算。精确受控阻抗求解、3D 电磁场/SI/EMC 与热流场仿真仍需板厂阻抗计算器、专业仿真工具与实测，不得在报告中宣称“已仿真认证”。

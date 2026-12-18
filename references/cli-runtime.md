@@ -94,11 +94,15 @@ Source 写入返回仅代表变更进入持久化队列，**不代表已落盘�
   - **PC-04**：重建铺铜接口为 `eda.pcb_PrimitivePour.rebuildAllCopperRegions()`，其返回值含 100KB+ `complexPolygon` 数组，JS 中严禁直接 `return` 原始返回值（仅返回数量/布尔）。
   - **PC-05**：删锁定铜线前须先 `pcb_PrimitiveLine.modify(id, { primitiveLock: false })`；同网同层同宽共线 `create` 会被 EDA 自动合并，多轮改线删段前必重读坐标并在每轮结尾跑 `drc_check.py`。
   - **PC-07**：`pcb_PrimitivePour.create(..., preserveSilos=false, ...)` 去孤岛时可能剥离密线口袋内的孤立缝合地孔并引发 DRC `Connection Error`；每次铺铜重建后必须立刻跑 `drc_check.py` 闭环确认。
-  - **BR-04**：`pcb_Document.autoRouting()` 有固定 900s 硬上限且超时不提交 → 大板分网络批次或改用作业轮询模式。
+  - **PC-08**：原生 DRC 不检同层器件全包络重叠与板框越界 → 布局前后必跑 `pcb_routing_guard.py check-overlaps`（已联动进 `check-placement` 与 `audit-all`）。
+  - **BR-04 / PC-09**：`pcb_Document.autoRouting()` / `startAutoRouting()` 破坏分区、割裂参考地且有 900s 卡死风险 → 本 skill 永久禁止调用自动布线（`cli_client.py` 静态拦截），所有 PCB 必须全手动布线。
+  - **PC-10**：4.1.128 中先建走线后建过孔会导致增量 DRC 连通图未缝合既有底层线，引发跨层信号网报假 `Connection Error` → 必须先建全部过孔再建连接线段（或重建底层线）→ `rebuildAllCopperRegions()` → `save()`。
+  - **PC-11**：4.1.128 `Connection Error` 按 MST 飞线双端点输出（会把已通底层的参考地孔一并列出），且密板顶层十字花铺铜难连入被围挡 SMD `GND` 焊盘 → 主动为孤立 SMD `GND` 焊盘就近打地孔直下底层地平面，排障切勿误删正常地孔。
 
 ## 6. 强制拦截红线
 
 `cli_client.guard()` 在发送 JS 前静态扫描并阻断：
 
 - **下单接口（永久禁止）**：`placePcbOrder` / `placeSmtComponentsOrder` / `placeComponentsOrder` —— 会真实开订单页。
-- **卡死导出接口（BR-06 默认禁止）**：`getPdfFile` / `getSvgFile` / `getPngFile` / `getDxfFile` / `getExportDocumentFile` —— 实测可致 EDA 失联，确需图像/PDF 请用户在界面手动导出或使用安全截图方式。
+- **自动布线接口（永久禁止，PC-09）**：`autoRouting` / `startAutoRouting` —— 必须按分区与短直正交+45°短切角规范全手动布线。
+- **卡死导出接口（BR-06 默认禁止）**：`getPdfFile` / `getSvgFile` / `getPngFile` / `getDxfFile` / `getExportDocumentFile` —— 实测可致 EDA 失联，确需图像/PDF 请用户在界面手动导出或使用 `render-svg` 离线预览。

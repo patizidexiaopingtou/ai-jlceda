@@ -253,43 +253,44 @@ NODES = [
          inp="process.json、EDA 当前规则配置",
          act=["读官方预设：eda.pcb_Drc.getAllRuleConfigurations(true)（7 套 JLCPCB Capability，已存 data/rule-presets）", "按层数选对应预设作基线；预设 = 建议值，工艺页 = 极限值",
               "建网络类（电源 / 高速 / 普通）、差分对，线宽 ≥ 预设最小值；写回 overwriteCurrentRuleConfiguration",
-              "取回当前规则 → rules_check.py 离线核对：规则里的下限当作“实测值”，按三档对照工艺"],
-         cmd="rules_check.py --dump-js（打印取规则的单句 JS）→ cli_client exec → rules_check.py --config rules.json --process process.json", out="规则快照 + 规则门禁报告", gate="—",
+              "取回当前规则 → rules_check.py 核对三档工艺，并输出《P3 布线硬约束速查卡》（最严铜间距/最小线宽/过孔规格/差分对，支持 --json-out 落盘）"],
+         cmd="rules_check.py --live --process process.json --save-config rules.json --json-out constraints.json", out="规则快照 + 规则门禁报告 + P3 布线硬约束速查卡", gate="—",
          rules=[("自动", "线宽下限", "PCB.TRACE.WIDTH_MIN"), ("自动", "线-线间距", "PCB.TRACE.SPACE_MIN"), ("自动", "焊盘-走线间距", "PCB.PAD.TO_TRACK"),
                 ("自动", "过孔内 / 外径下限、孔到孔", "PCB.DRILL.PLATED_MIN"), ("自动", "", "PCB.VIA.OUTER_MIN"), ("自动", "", "PCB.VIA.HOLE_EDGE_GAP"),
                 ("自动", "阻焊桥(焊盘-焊盘间距)、阻焊单边扩展", "PCB.MASK.BRIDGE_1OZ_COLOR"), ("自动", "", "PCB.MASK.EXPANSION_MIN"),
                 ("自动", "走线 / 焊盘到板边（锣边 或 V 割）", "PCB.EDGE.ROUTED"), ("自动", "", "PCB.EDGE.VCUT")],
          pit=["PR-01"], back="规则低于极限 → 改规则（须有工艺依据并留痕）后重跑"),
     dict(id="P2", name="布局与护孔", group="PCB", eda="写", who="Agent → EDA + 用户",
-         goal="先冻结机械孔白名单，再按全包络 BBox 分区布局，并用 check-placement 硬校验 G1 交接的近/远距离约束。",
+         goal="先冻结机械孔白名单，再按全包络 BBox 分区布局，并用 check-overlaps 零重叠硬拦与 check-placement 距离校验验收。",
          inp="原理图→PCB（importChanges）后的飞线板 + placement-rules.json",
          act=["清线/重布局前强制运行 pcb_routing_guard.py snapshot 冻结机械孔白名单（PC-01）", "全包络 max(本体,外伸焊盘,courtyard) 分区布局，落地热/EMC/安规/物理敏感隔离",
-              "跑 pcb_routing_guard.py check-placement --rules placement-rules.json 校验块级 near/apart 约束",
+              "强制运行 pcb_routing_guard.py check-overlaps（拦截同层器件全包络/焊盘重叠与圆/矩板越界，PC-08）与 check-placement 校验块级 near/apart 约束",
               "布局一动，G3 确认作废，须重审"],
-         cmd="pcb_routing_guard.py snapshot / check-placement；workflow.py confirm --gate G3 --bind ...", out="mech_baseline.json + G3 布局确认", gate="G3",
-         rules=[("自动", "机械孔白名单冻结与块级 near/apart 距离硬校验（pcb_routing_guard）", ""),
+         cmd="pcb_routing_guard.py snapshot / check-overlaps / check-placement；workflow.py confirm --gate G3 --bind ...", out="mech_baseline.json + 零重叠校验报告 + G3 布局确认", gate="G3",
+         rules=[("自动", "机械孔白名单冻结、同层器件零重叠/板框不越界与块级 near/apart 距离硬校验（pcb_routing_guard）", ""),
                 ("EDA DRC", "走线 / 焊盘距板边：锣边 / V 割（几何由 DRC 执行）", "PCB.EDGE.ROUTED"), ("EDA DRC", "", "PCB.EDGE.VCUT"),
                 ("可选·手填", "声明贴片时：工艺边、Mark 点、器件间距、热阻焊盘", "SMT.RAIL.WIDTH"),
                 ("可选·手填", "", "SMT.MARK.COUNT"), ("可选·手填", "", "SMT.SPACING.PASSIVE"), ("可选·手填", "", "SMT.SPACING.IC")],
-         pit=["EV-01", "PC-01", "PC-02"], back="布局错 → 在新候选修复后重审"),
-    dict(id="P3", name="布线与铺铜", group="PCB", eda="写", who="Agent → EDA",
-         goal="关键回路/高速/功率先行，短直正交(0°/90°)+拐角 45° 短切角/圆弧，保回流地完整、少换层、零悬空残线，铺铜缝合与丝印收尾并 save。",
-         inp="已确认的布局 + power-widths.json",
-         act=["关键回路与大电流干线按 power-widths.json 线宽优先布线；短直正交(0°/90°)为主 + 拐角 45° 短切角/圆弧，硬禁锐角(<80°)、90° L 形直角、任意角度斜线与悬空残线（PC-02）",
-              "遵守 3W/正交跨层/菊花链/焊盘正交短出线，双层板保底层完整地(禁>15mm割地长线)，换层就近补 GND 回流过孔(≤5mm)",
-              "铺铜缝合与丝印整理（0°/90° 正向、不压焊盘/过孔）后 save → 重载", "板框用 11 层 Polyline：create(net, layer, polygon, lineWidth)，net 在 layer 前"],
-         cmd="Agent exec；cli_client.py save", out="布完线的 PCB", gate="—",
-         rules=[("自动", "稳定性/效率全维布线守卫 + 电源线宽语义审计在 P4 硬验收", "")], pit=["BR-04", "EV-01", "EV-02", "EV-03", "PC-01", "PC-02"], back="走线错 → 在新候选修复"),
-    dict(id="P4", name="PCB 评审与语义审计", group="PCB", eda="读", who="脚本 + Agent + 用户",
-         goal="原生严格 DRC 清零 + 机械孔 100% 对账 + 稳定性/效率全维布线守卫 + 电源线宽语义审计全绿。",
-         inp="完整 PCB + mech_baseline.json + power-widths.json",
-         act=["pcb_routing_guard.py verify-holes --baseline mech_baseline.json（断言机械孔 100% 完整）",
-              "pcb_routing_guard.py check-routing（硬拦锐角/90°直角/任意角度斜线/悬空残线，收口长45°斜线/回流地孔/双层割地/过多过孔预警）+ check-power-widths",
-              "drc_check.py 严格 DRC 清零并记录规则预设名 + DFM/DFA/DFT 逐层读图"],
-         cmd="pcb_routing_guard.py verify-holes / check-routing / check-power-widths；drc_check.py；workflow.py confirm --gate G4", out="守卫报告 + DRC 报告 + G4 确认", gate="G4",
-         rules=[("自动", "机械孔完整性 / 稳定性与效率全维布线守卫 / 电源最小线宽（pcb_routing_guard）", ""),
+         pit=["EV-01", "PC-01", "PC-02", "PC-08"], back="布局错或存在器件重叠 → 在新候选修复后重审"),
+    dict(id="P3", name="手动布线与铺铜", group="PCB", eda="写", who="Agent → EDA",
+         goal="永久严禁自动布线（PC-09）；按 P1 速查卡关键回路/高速/功率先行，先孔后线（PC-10），短直正交(0°/90°)+45° 短切角，保回流地完整与铺铜缝合。",
+         inp="已确认的布局 + P1 约束速查卡 + power-widths.json",
+         act=["永久严禁调用 autoRouting/startAutoRouting（PC-09/BR-04，cli_client 发送前硬拦）；若存在旧自动布线残线须先护孔清线再全手动规划",
+              "关键回路与大电流干线按 power-widths.json 线宽优先布线；短直正交(0°/90°)为主 + 拐角 45° 短切角/圆弧，硬禁锐角(<80°)、90° L 形直角、任意角度斜线与悬空残线（PC-02）",
+              "跨层换层严格先孔后线（PC-10）防连通图未缝合；双层板保底层完整地，密板孤立 SMD GND 焊盘主动就近打地孔接底面地（PC-11）",
+              "铺铜缝合与丝印整理（0° 水平正向、≥6mil、不压焊盘/过孔）后 save → 重载", "板框用 11 层 Polyline：create(net, layer, polygon, lineWidth)，net 在 layer 前"],
+         cmd="Agent exec（纯手动布线）；cli_client.py save", out="布完线的 PCB", gate="—",
+         rules=[("自动", "永久禁自动布线（cli_client）+ 稳定性/效率全维布线守卫与电源线宽语义审计在 P4 硬验收", "")], pit=["BR-04", "EV-01", "EV-02", "EV-03", "PC-01", "PC-02", "PC-09", "PC-10", "PC-11"], back="走线错 → 在新候选修复"),
+    dict(id="P4", name="PCB 评审与七维语义审计", group="PCB", eda="读", who="脚本 + Agent + 用户",
+         goal="原生严格 DRC 清零 + audit-all 七维综合守卫（机械孔/零重叠/布局/布线/差分/电源线宽/丝印）全绿 + 离线 SVG 整板目视复核。",
+         inp="完整 PCB + mech_baseline.json + placement-rules.json + power-widths.json",
+         act=["pcb_routing_guard.py snapshot-board --out board.json 一次拉取后跑 audit-all 七维一键验收（verify-holes / check-overlaps / check-placement / check-routing / check-diff-pairs / check-power-widths / check-silkscreen）",
+              "drc_check.py 严格 DRC 清零并记录规则预设名（遇 Connection Error 按 MST 双端点核查，PC-11）",
+              "pcb_routing_guard.py render-svg 渲染整板离线 SVG 逐层目视复核 DFM/DFA/DFT"],
+         cmd="pcb_routing_guard.py snapshot-board --out board.json；pcb_routing_guard.py audit-all --input board.json --baseline mech_baseline.json；drc_check.py；workflow.py confirm --gate G4", out="七维守卫报告 + DRC 报告 + G4 确认", gate="G4",
+         rules=[("自动", "七维综合守卫：机械孔 / 零重叠与板框 / 块级距离 / 布线稳定性 / 差分对 / 电源线宽 / 丝印（pcb_routing_guard audit-all）", ""),
                 ("EDA DRC", "线距 / 焊盘距 / 孔环 / 连接错误由 EDA 原生 DRC 执行；退出码 0/1/2", "")],
-         pit=["DR-01", "DR-02", "PC-01", "PC-02"], back="守卫或 DRC 有错 → 回 P3；规则问题 → 回 P1"),
+         pit=["DR-01", "DR-02", "PC-01", "PC-02", "PC-08", "PC-09", "PC-10", "PC-11"], back="守卫或 DRC 有错 → 回 P2/P3；规则问题 → 回 P1"),
     dict(id="M1", name="导出", group="制造", eda="读", who="脚本 → EDA",
          goal="把 Gerber、BOM、坐标从 EDA 完整取回本地，原样留证据。",
          inp="G4 通过的 PCB",
@@ -488,12 +489,12 @@ def build():
 <h2 id="s6">6　谁连 EDA、谁离线</h2>
 <table><thead><tr><th>脚本</th><th>连 EDA？</th><th>作用</th></tr></thead><tbody>
 <tr><td><code>schematic_aesthetics_guard</code></td><td><span class="tag t-blue">双模</span></td><td>离线 JSON 或在线只读：零配置原理图美观与可读性守卫（斜线/四线十字结/穿本体/电源地方向/压字/模块框分区隔离/元器件与网络标识 0° 统一朝向与零遮挡/连接器引脚标注检查）</td></tr>
-<tr><td><code>pcb_routing_guard</code></td><td><span class="tag t-blue">双模</span></td><td>离线 JSON 或在线只读：机械孔白名单、块级布局距离、稳定性/效率全维布线守卫（含紧凑 QFN/DFN EPAD 拓扑识别与焊盘直出建议）、电源最小线宽</td></tr>
+<tr><td><code>pcb_routing_guard</code></td><td><span class="tag t-blue">双模</span></td><td>离线 JSON 或在线只读：整板快照 <code>snapshot-board</code>、离线 SVG 渲染 <code>render-svg</code>、机械孔白名单、器件零重叠与板框越界（<code>check-overlaps</code>）、块级布局距离、全维布线守卫、差分对、电源最小线宽、丝印守卫，以及 <code>audit-all</code> 七维一键验收</td></tr>
 <tr><td><code>pcb_teardrop</code></td><td><span class="tag t-blue">读/写</span></td><td>按官方参数自动生成安全圆弧焊盘泪滴并一次性重建铺铜（带异网避让与清单回滚）</td></tr>
 <tr><td><code>drc_check</code></td><td><span class="tag t-blue">读</span></td><td>原生严格 DRC（只读）</td></tr>
 <tr><td><code>export_gerber</code></td><td><span class="tag t-blue">读</span></td><td>导出 Gerber，完整取回</td></tr>
 <tr><td><code>export_bom_cpl</code></td><td><span class="tag t-blue">读</span></td><td>导出 BOM/坐标并规范化</td></tr>
-<tr><td><code>cli_client</code></td><td><span class="tag t-amber">通道</span></td><td>送 JS / save（纯内置 CLI）；发送前拦截下单接口与已知卡死接口</td></tr>
+<tr><td><code>cli_client</code></td><td><span class="tag t-amber">通道</span></td><td>送 JS / save（纯内置 CLI）；发送前拦截下单接口、自动布线接口（PC-09）与已知卡死接口（BR-06）</td></tr>
 <tr><td><code>hw_calc · chip_guard · rules_check · gerber_guard · bom_cpl_guard · spec_check · workflow · release</code></td><td><span class="tag t-green">离线</span></td><td>其余全部离线零依赖；维护工具 <code>tools/spec_drift.py</code> 仅联网比对官方工艺页</td></tr></tbody></table>
 
 <h2 id="s7">7　实测踩坑登记簿（{len(PIT["pitfalls"])} 条）</h2>
@@ -525,5 +526,5 @@ if __name__ == "__main__":
     ap.add_argument("output", help="输出 HTML 路径，例如 docs/workflow.html")
     a = ap.parse_args()
     out = Path(a.output)
-    out.write_text(build(), encoding="utf-8")
+    out.write_bytes(build().encode("utf-8"))
     print(f"OK {out} ({out.stat().st_size} 字节)")

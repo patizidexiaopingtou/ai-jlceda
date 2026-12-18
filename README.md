@@ -3,7 +3,7 @@
 > **通用电子硬件工程 + 嘉立创EDA专业版（LCEDA / EasyEDA Pro）全流程** skill —— 覆盖方案计算、原理图全领域评审、内置 CLI/Source API 驱动、生产级 PCB 叠层/布局/布线与后布线语义审计、Gerber / BOM / 坐标独立复核与本地封存，以及首版 Bring-Up / ECO 闭环。
 > A universal hardware-engineering & JLCEDA / EasyEDA Pro skill built on a 4-layer fail-closed architecture with zero external dependencies.
 
-状态：**0.41 beta（个人维护分支，通用硬件全流程单一版）** · 许可：MIT（第三方引文见 [LICENSE](LICENSE)） · 离线仅依赖 **Python ≥ 3.8 标准库**
+状态：**0.42 beta（个人维护分支，通用硬件全流程单一版）** · 许可：MIT（第三方引文见 [LICENSE](LICENSE)） · 离线仅依赖 **Python ≥ 3.8 标准库**
 
 > **维护说明**：本 skill 为个人独立维护的唯一通用硬件 skill，不跟随任何上游。连 EDA **只走嘉立创EDA专业版官方内置 CLI**（`lceda-pro` / `easyeda-pro` ≥ 4.1.70），彻底不使用任何 Node.js / 扩展 / 网关 / Bridge 服务。所有版本变更见 [CHANGELOG](CHANGELOG.md)。
 
@@ -16,10 +16,10 @@
    - `hw_calc.py`：IPC-2221 线宽与往返压降（IR Drop）、密脚扇出几何、标准正交+45° 焊盘直出走线顶点生成（`route-path`）、I2C 上拉区间、LDO 结温（联动小板 1.5× 热阻预警）与压差、分压、Buck/Boost 电感与防限流/防饱和 $I_{sat}$、RC、ESD 倒灌与断电域顶起、TVS 钳位链与低温漂、晶振 $C_L$ 与起振负阻裕量、过孔按钻径载流（支持 `external`/`internal` 热模型）、瞬态储能电容压降、IPC-2221B 电气间隙；
    - `chip_guard.py`：10 维芯片特性卡核验（L2/敏感板按需可选）、Pin-to-Pin 替代料差异拦截与一键导出 `placement-rules.json`（支持 `--allow-empty`）；
    - `schematic_aesthetics_guard.py`：零配置原理图美观性与模块分区隔离守卫（`getState_*` 优先 + 模块框互重叠/窄通道/切器件/缺失检出 + 元器件标识 `0°` 统一朝向与零遮挡检出 + 空页/无 BBox Fail-Closed + `--baseline` 增量零新增退 `0`）；
-   - `pcb_routing_guard.py` + `pcb_teardrop.py`：一次全板统一快照（`snapshot-board`）供全部守卫与泪滴离线复用、离线分层 SVG 预览（`render-svg`）、机械孔白名单前后对账、块级距离约束（`metric` 透明防静默退化 + 示例模板防误用）、稳定性与效率全维布线守卫（支持 `--exempt-nets` / `--allow-right-angle` 工程权衡豁免、`--only-nets` 不污染全板基线、`--baseline` 零新增退 `0`）、差分对防误配审计、电源最小线宽语义审计、PCB 丝印位号统一 `0°` 朝向/≥6mil 线宽/防遮挡与连接器引脚标注守卫（`check-silkscreen`）及官方参数圆弧焊盘泪滴自动生成（防重复叠加与 NaN Fail-Closed）；
-   - `rules_check.py`（支持 `--live` 一键直读当前 PCB 规则并同步回读原生差分对/自定义网络类/爬电距离规则）/ `drc_check.py`（`--baseline` 零新增退 `0`）/ `export_gerber.py` / `gerber_guard.py` / `export_bom_cpl.py` / `bom_cpl_guard.py` / `workflow.py` / `release.py`（规范漂移检测工具位于 `tools/spec_drift.py`）。
-3. **按需领域知识库层**（`references/`，单篇 `< 20KB`、单层无嵌套）：七大领域原理图评审（假设先行）、通用生产级 PCB 叠层/热/EMC/DFM、内置 CLI 与 4.1.128 黄金 JS 范例、高风险升级与 Bring-Up/ECO、嘉立创工艺与 BOM/坐标规范。
-4. **缺陷注入自测与治理层**（`tests/` + `tools/`）：360 项主回归 + 38 项 Agent Skills 规范校验 + 隐私扫描 + 自动生成的 [`docs/workflow.html`](docs/workflow.html)。
+   - `pcb_routing_guard.py` + `pcb_teardrop.py`：一次全板统一快照（`snapshot-board`，含器件合并焊盘全包络与 Layer 11 圆/矩板框）、**零配置全板器件防重叠与板框越界硬守卫（`check-overlaps`，PC-08）**、**P4 一键七维综合守卫（`audit-all`）**、离线分层 SVG 预览（`render-svg`）、机械孔白名单前后对账、块级距离约束联动防重叠、稳定性与效率全维布线守卫（支持 `--exempt-nets` / `--allow-right-angle` / `--only-nets` / `--baseline`）、差分对防误配审计、电源最小线宽语义审计、PCB 丝印位号统一 `0°` 朝向/≥6mil 线宽/防遮挡与连接器引脚标注守卫（`check-silkscreen`）及官方参数圆弧焊盘泪滴自动生成；
+   - `rules_check.py`（支持 `--live` 一键直读当前 PCB 规则、`--json-out` 落盘并输出《P3 布线硬约束速查卡》含最严铜间距/过孔/差分等长/铺铜模式）/ `cli_client.py`（永久静态拦截下单与 `autoRouting`/`startAutoRouting` 自动布线红线 PC-09）/ `drc_check.py`（`--baseline` 零新增退 `0`）/ `export_gerber.py` / `gerber_guard.py` / `export_bom_cpl.py` / `bom_cpl_guard.py` / `workflow.py` / `release.py`（规范漂移检测工具位于 `tools/spec_drift.py`）。
+3. **按需领域知识库层**（`references/`，单篇 `< 20KB`、单层无嵌套）：资深硬件工程师双轨六阶段 SOP（先干什么→怎么干→怎么验）、七大领域原理图评审（假设先行）、通用生产级 PCB 叠层/热/EMC/DFM、内置 CLI 与 4.1.128 黄金 JS 范例、高风险升级与 Bring-Up/ECO、嘉立创工艺与 BOM/坐标规范。
+4. **缺陷注入自测与治理层**（`tests/` + `tools/`）：374 项主回归 + 38 项 Agent Skills 规范校验 + 隐私扫描 + 自动生成的 [`docs/workflow.html`](docs/workflow.html)。
 
 ---
 

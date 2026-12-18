@@ -30,12 +30,10 @@ jobs:
         run: python tools/validate_skill.py .
       - name: Offline security signatures
         run: python tools/privacy_scan.py .
+      - name: Validate data tables
+        run: python -B scripts/spec_check.py --validate-data
       - name: Offline regression suite
         run: python -B tests/run_tests.py
-      - name: Read-only geometry audit regression suite
-        run: python -B tests/test_geometry_audit.py
-      - name: Schematic project-spec regression suite
-        run: python -B tests/test_schematic_spec_check.py
       - name: Regenerate flow doc and check for drift
         run: |
           python -B tools/gen_flow_doc.py docs/workflow.html

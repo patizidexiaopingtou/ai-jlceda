@@ -28,9 +28,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-# 红线与卡死接口拦截（下单接口 / 会卡死 EDA 的导出接口）
+# 红线与卡死接口拦截（下单接口 / 自动布线接口 PC-09 / 会卡死 EDA 的导出接口）
 FORBIDDEN_CALLS = re.compile(
     r"\b(placePcbOrder|placeSmtComponentsOrder|placeComponentsOrder)\b"
+)
+AUTO_ROUTING_CALLS = re.compile(
+    r"\b(autoRouting|startAutoRouting)\b"
 )
 HANG_PRONE_CALLS = re.compile(
     r"\b(getPdfFile|getSvgFile|getPngFile|getDxfFile|getExportDocumentFile)\b"
@@ -197,6 +200,12 @@ def guard(code: str, allow_hang=False):
         raise BridgeError(
             f"BLOCKED: 代码含 {m.group(1)}，会真实下单/开订单页，Skill 不允许调用。"
             "请由用户在 EDA 界面自行操作。"
+        )
+    ar = AUTO_ROUTING_CALLS.search(code)
+    if ar:
+        raise BridgeError(
+            f"BLOCKED: 代码含 {ar.group(1)}，本 skill 永久禁止自动布线（PC-09）。"
+            "请按分区、关键回路优先与短直正交+45°短切角规范全手动规划并经 pcb_PrimitiveLine / pcb_PrimitiveVia 写入。"
         )
     h = HANG_PRONE_CALLS.search(code)
     if h and not allow_hang:

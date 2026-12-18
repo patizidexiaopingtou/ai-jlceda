@@ -2,6 +2,27 @@
 
 格式参考 Keep a Changelog；版本号遵循语义化版本。0.x 表示功能完整但尚未经过足够多真实工程与触发实测。
 
+## [0.42] — 2026-12-18（资深硬件工程师实战流重构 + 器件全包络防重叠 `check-overlaps` + 永久禁自动布线红线 + P1 尺子速查卡 + 七维一键守卫 `audit-all` + PC-08..11）
+
+### 资深硬件工程师作业流重构（先干什么 → 怎么干 → 怎么验 → 不过怎么退）
+
+- **`references/universal-workflow.md`（R2）+ `SKILL.md`（R2）**：在保留 L0/L1/L2 三档分级与增量复核的基础上，建立**双轨接手分诊**（轨道 A 从零新板 / 轨道 B 接手已有旧板先无损体检锁结构基准再逐层止血，严禁跳步），并将全流程按 Phase 0–6 明确每阶段“先干什么 / 怎么干 / 怎么验 / 不过怎么退”，把离线预验算、先孔后线、密板孤立 SMD GND 主动就近打地孔与多维交叉验收固化为硬流程。
+
+### 新增确定性硬守卫、工具与红线（零裸阈值）
+
+- **`scripts/pcb_routing_guard.py` + `data/design-rules.json`**：
+  - 在 `data/design-rules.json` 新增 `pcb.forbid_auto_routing: true` 与 `pcb.placement` 全数据化阈值；
+  - 升级 `LIVE_COMPONENTS_JS` 与 `LIVE_BOARD_SNAPSHOT_JS`，合并器件本体与全部焊盘 `getPrimitivesBBox` 全包络（含 `pad_bbox`）并采集 Layer 11 圆形/矩形板框；
+  - 新增 `check_component_overlaps()` 与零配置子命令 **`check-overlaps`**（同步内嵌进 `check-placement`，`--rules` 改为可选），硬拦截同层器件全包络/焊盘重叠（`PCB.PLACE.COMPONENT_OVERLAP`）与器件出板框（`PCB.PLACE.OUT_OF_BOARD`），告警过紧净距与近板边（PC-08）；
+  - 新增 **`audit_pcb_all()`** 与 **`audit-all`** 一键七维综合守卫（复用 `snapshot-board` 或单次拉取同时联动 `verify-holes` + `check-overlaps` + `check-placement` + `check-routing` + `check-diff-pairs` + `check-power-widths` + `check-silkscreen`）。
+- **`scripts/cli_client.py`**：新增 `AUTO_ROUTING_CALLS` 静态红线拦截，发送前永久阻断 `autoRouting` / `startAutoRouting`（PC-09），强制所有 PCB 全手动分区布线。
+- **`scripts/rules_check.py`**：新增 `extract_routing_constraints()`、`render_routing_constraints()` 与 `--json-out`（共用 `--overwrite` 防覆盖）；`DUMP_JS` 同步附采 `getAllDifferentialPairs()` 并兼容 `config`/`cfg`；P1 阶段直接输出 **《P3 布线硬约束速查卡》**（最严铜间距如 `SMD Pad ↔ Track`、过孔上下限、差分对最大等长容差与板卡已定义差分对列表、铺铜热焊盘连接模式）。
+
+### 实测避坑、规范清理与回归测试
+
+- **`data/known-pitfalls.json` + `references/pcb-placement.md` + `references/cli-runtime.md` + `tools/gen_flow_doc.py`**：同步 `SC-06` 与 `BR-04`；新增 **`PC-08`**（原生 DRC 不检器件全包络重叠）、**`PC-09`**（严禁自动布线）、**`PC-10`**（4.1.128 先建线后建孔导致跨层连通图未缝合，须先孔后线）与 **`PC-11`**（4.1.128 DRC `Connection Error` 按 MST 飞线双端点报出 + 密板孤立 SMD GND 焊盘须主动就近打地孔直下底层地平面）；清理过时孤儿文档 `docs/release-verification.md` 并重生成 `docs/workflow.html`。
+- **`tests/run_tests.py` & `.github/workflows/verify.yml`**：新增 **V46A–V46I**（9 项，365 → **374** 项全绿），覆盖器件全包络/焊盘重叠与圆板/矩板越界硬拦截、`check-overlaps`/`check-placement` CLI 联动、`cli_client.guard` 永久拦截 `autoRouting`/`startAutoRouting`、`rules_check` 速查卡与 `--json-out` 防覆盖、七维 `audit-all` 全绿与单维阻断、及 `PC-08..PC-11` / `BR-04` 一致性；同步修复 `W26`/`RL19` 在 Windows 短路径/管理员环境下的跨平台测试稳定性，以及 CI 中两处已淘汰旧单测引用（替换为 `spec_check.py --validate-data`）。
+
 ## [0.41] — 2026-12-16（PCB 丝印位号 0° 统一朝向与连接器引脚功能标注规范 + check-silkscreen 自动守卫）
 
 - **PCB 丝印规范与黄金 JS 范例（`SKILL.md` + `references/pcb-rules.md` + `references/api-map.md`）**：

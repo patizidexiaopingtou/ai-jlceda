@@ -929,8 +929,14 @@ def test_gate_revocation():
         finally:
             os.chdir(old_cwd)
             wfm.subprocess = old_sub
+        same_dir = False
+        if fr.cwd:
+            try:
+                same_dir = os.path.samefile(fr.cwd, td)
+            except OSError:
+                same_dir = fr.cwd == os.path.realpath(td) or fr.cwd == str(Path(td).resolve())
         record("W26", "run 不改 cwd：子进程继承调用者目录（不跳到 skill 根目录）",
-               fr.cwd == os.path.realpath(td) or fr.cwd == str(Path(td).resolve()), f"cwd={fr.cwd}")
+               same_dir, f"cwd={fr.cwd}")
 
 
 # ───────────────────────── release 加固 ─────────────────────────
@@ -989,16 +995,29 @@ def test_release_hardening():
         _confirm_all(d, ["process.json", "gerber.zip", "bom.csv", "cpl.csv"])
         (d / "release").mkdir()
         os.chmod(d / "release", 0o555)
+        probe = d / "release" / "_chmod_probe"
+        chmod_enforced = True
+        try:
+            probe.mkdir()
+            probe.rmdir()
+            chmod_enforced = False
+        except OSError:
+            chmod_enforced = True
         err = None
         try:
+            if not chmod_enforced:
+                os.chmod(d / "release", 0o755)
+                (d / "release").rmdir()
+                (d / "release").write_text("blocker", encoding="utf-8")
             try:
                 c, o = _cap(rel.main, [str(d), "--version", "V9.9", "--gerber", "gerber.zip", "--bom", "bom.csv",
                                         "--cpl", "cpl.csv", "--apply"])
             except Exception as e:  # noqa: BLE001 — 写盘失败必须被 OSError 兜底，不得外抛
                 c, o, err = -1, "", repr(e)
-            leftover = (d / "release" / "V9.9").exists()
+            leftover = (d / "release").is_dir() and (d / "release" / "V9.9").exists()
         finally:
-            os.chmod(d / "release", 0o755)
+            if (d / "release").is_dir():
+                os.chmod(d / "release", 0o755)
         record("RL19", "封存目标父目录只读 → BLOCKED(2) 且不留半成品，不 traceback",
                err is None and c == 2 and not leftover, err or o[:200])
 
@@ -3819,6 +3838,196 @@ def test_v045_schematic_ergonomics():
            f"nl_blocks={len(nl_blocks)} bad={rep_bad_nl['overall']} good={rep_good_nl['overall']}")
 
 
+# ───────────────────────── V46: 资深硬件工程师 SOP 与硬守卫（防重叠 / 禁自动布线 / P1 速查卡 / 七维 audit-all） ─────────────────────────
+def test_v046_senior_hw_sop_and_hard_guards():
+    import copy
+    import cli_client as cc
+    import pcb_routing_guard as prg
+    import rules_check as rc
+
+    pcfg = prg.load_placement_rules()
+
+    # V46A: 同层器件全包络/焊盘重叠触发 BLOCK，异层重叠不误报且 PASS
+    ov_bad = {
+        "unit": "mm",
+        "components": [
+            {"ref": "U1", "layer": 1, "x": 10, "y": 10, "bbox": [8, 8, 12, 12], "pad_bbox": [8.5, 8.5, 11.5, 11.5]},
+            {"ref": "R1", "layer": 1, "x": 11, "y": 10, "bbox": [10.5, 9, 13, 11], "pad_bbox": [10.8, 9.2, 12.8, 10.8]},
+            {"ref": "C1", "layer": 2, "x": 10, "y": 10, "bbox": [9, 9, 11, 11], "pad_bbox": [9.2, 9.2, 10.8, 10.8]},
+        ],
+    }
+    ov_ok = {
+        "unit": "mm",
+        "components": [
+            {"ref": "U1", "layer": 1, "x": 10, "y": 10, "bbox": [8, 8, 12, 12], "pad_bbox": [8.5, 8.5, 11.5, 11.5]},
+            {"ref": "R1", "layer": 1, "x": 16, "y": 10, "bbox": [14, 9, 18, 11], "pad_bbox": [14.2, 9.2, 17.8, 10.8]},
+            {"ref": "C1", "layer": 2, "x": 10, "y": 10, "bbox": [9, 9, 11, 11], "pad_bbox": [9.2, 9.2, 10.8, 10.8]},
+        ],
+    }
+    rep_ov_bad = prg.check_component_overlaps(ov_bad, pcfg)
+    rep_ov_ok = prg.check_component_overlaps(ov_ok, pcfg)
+    record("V46A", "同层器件全包络/焊盘重叠触发 PCB.PLACE.COMPONENT_OVERLAP BLOCK，异层不误报且分离 PASS",
+           rep_ov_bad["overall"] == "BLOCK" and rep_ov_bad["overlap_count"] == 1 and rep_ov_bad["pad_overlap_count"] == 1
+           and rep_ov_bad["violations"][0]["code"] == "PCB.PLACE.COMPONENT_OVERLAP"
+           and rep_ov_ok["overall"] == "PASS" and rep_ov_ok["overlap_count"] == 0,
+           f"bad={rep_ov_bad['overall']}/{rep_ov_bad['overlap_count']} ok={rep_ov_ok['overall']}")
+
+    # V46B: 过紧净距 WARN + 圆板/矩板越界 BLOCK 与近板边 WARN
+    circle_edge = {
+        "unit": "mm",
+        "board_circle": {"cx": 0, "cy": 0, "r": 10},
+        "components": [
+            {"ref": "R1", "layer": 1, "x": 0, "y": 0, "bbox": [-1, -1, 1, 1]},
+            {"ref": "R2", "layer": 1, "x": 2, "y": 0, "bbox": [1.05, -1, 3, 1]},  # 净距 0.05mm < warn
+            {"ref": "U2", "layer": 1, "x": 9, "y": 0, "bbox": [8, -1, 10.8, 1]},  # 超出圆板 r=10
+        ],
+    }
+    rect_near = {
+        "unit": "mm",
+        "board_bbox": [0, 0, 20, 20],
+        "components": [
+            {"ref": "J1", "layer": 1, "x": 1, "y": 10, "bbox": [0.1, 8, 2, 12]},  # 距板边 0.1mm < edge_warn
+        ],
+    }
+    rep_cir = prg.check_component_overlaps(circle_edge, pcfg)
+    rep_rec = prg.check_component_overlaps(rect_near, pcfg)
+    cir_vcodes = {v["code"] for v in rep_cir["violations"]}
+    cir_wcodes = {w["code"] for w in rep_cir["warnings"]}
+    rec_wcodes = {w["code"] for w in rep_rec["warnings"]}
+    record("V46B", "过紧净距触发 TIGHT_CLEARANCE WARN；圆板越界触发 OUT_OF_BOARD BLOCK；矩板近板边触发 NEAR_BOARD_EDGE WARN",
+           rep_cir["overall"] == "BLOCK" and "PCB.PLACE.OUT_OF_BOARD" in cir_vcodes
+           and "PCB.PLACE.TIGHT_CLEARANCE" in cir_wcodes
+           and rep_rec["overall"] == "PASS_WITH_WARN" and "PCB.PLACE.NEAR_BOARD_EDGE" in rec_wcodes,
+           f"cir_v={cir_vcodes} cir_w={cir_wcodes} rec_w={rec_wcodes}")
+
+    # V46C: CLI check-overlaps 与无 --rules 的 check-placement 离线拦截(1)/放行(0)
+    with tempfile.TemporaryDirectory() as td:
+        p_bad = Path(td) / "bad.json"
+        p_ok = Path(td) / "ok.json"
+        p_bad.write_text(json.dumps(ov_bad), encoding="utf-8")
+        p_ok.write_text(json.dumps(ov_ok), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            c_ov_bad = prg.main(["check-overlaps", "--input", str(p_bad)])
+            c_ov_ok = prg.main(["check-overlaps", "--input", str(p_ok)])
+            c_pl_bad = prg.main(["check-placement", "--input", str(p_bad)])
+            c_pl_ok = prg.main(["check-placement", "--input", str(p_ok)])
+    record("V46C", "CLI check-overlaps 与省略 --rules 的 check-placement 离线拦截(1)/放行(0)",
+           c_ov_bad == 1 and c_ov_ok == 0 and c_pl_bad == 1 and c_pl_ok == 0,
+           f"codes={(c_ov_bad, c_ov_ok, c_pl_bad, c_pl_ok)}")
+
+    # V46D: cli_client.guard 永久红线拦截 autoRouting 与 startAutoRouting（含 PC-09）
+    err_auto, err_start, err_manual = None, None, None
+    try:
+        cc.guard("await eda.pcb_Document.autoRouting({ mode: 'all' });")
+    except Exception as e:
+        err_auto = str(e)
+    try:
+        cc.guard("await eda.pcb_Document.startAutoRouting();")
+    except Exception as e:
+        err_start = str(e)
+    try:
+        cc.guard("await eda.pcb_PrimitiveLine.create('3V3', 1, 0, 0, 100, 0, 10);")
+    except Exception as e:
+        err_manual = str(e)
+    record("V46D", "cli_client.guard 永久硬红线拦截 autoRouting / startAutoRouting（含 PC-09），手动布线放行",
+           bool(err_auto and "PC-09" in err_auto) and bool(err_start and "PC-09" in err_start) and err_manual is None,
+           f"auto={err_auto!r} start={err_start!r} manual={err_manual!r}")
+
+    # V46E: rules_check.extract_routing_constraints 提取最严铜间距、差分对等长容差与已定义差分对
+    cfg_2l, _ = rc.load_config(preset="JLCPCB Capability(Two Layers Board)")
+    rcard = rc.extract_routing_constraints(
+        cfg_2l, 1,
+        diff_pairs=[{"name": "RS485", "positiveNet": "485A", "negativeNet": "485B"}],
+    )
+    rendered = rc.render_routing_constraints(rcard)
+    record("V46E", "rules_check.extract_routing_constraints 提取最小线宽/最严铜间距/过孔/差分对，速查卡正常渲染",
+           rcard["min_track_width_mm"] == 0.127
+           and rcard["strictest_copper_clearance_mm"] is not None and rcard["strictest_copper_clearance_mm"] >= 0.102
+           and rcard["via"].get("min_drill_mm") == 0.3
+           and len(rcard["defined_diff_pairs"]) == 1 and rcard["defined_diff_pairs"][0]["name"] == "RS485"
+           and "P3 布线硬约束速查卡" in rendered and "RS485(485A/485B)" in rendered,
+           f"rcard={rcard}")
+
+    # V46F: rules_check CLI --json-out 写出 routing_constraints + 默认拒绝覆盖(2) + --overwrite 放行(0)
+    with tempfile.TemporaryDirectory() as td:
+        proc_p = Path(td) / "process.json"
+        out_p = Path(td) / "constraints.json"
+        proc_p.write_text(json.dumps({"layers": 2, "copper_oz": 1}), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            c1 = rc.main(["--preset", "JLCPCB Capability(Two Layers Board)", "--process", str(proc_p), "--json-out", str(out_p)])
+            c2 = rc.main(["--preset", "JLCPCB Capability(Two Layers Board)", "--process", str(proc_p), "--json-out", str(out_p)])
+            c3 = rc.main(["--preset", "JLCPCB Capability(Two Layers Board)", "--process", str(proc_p), "--json-out", str(out_p), "--overwrite"])
+        saved = json.loads(out_p.read_text(encoding="utf-8")) if out_p.exists() else {}
+    record("V46F", "rules_check --json-out 落盘 routing_constraints，默认拒覆盖(2)，--overwrite 放行(0)",
+           c1 == 0 and c2 == 2 and c3 == 0 and isinstance(saved.get("routing_constraints"), dict)
+           and saved["routing_constraints"].get("min_track_width_mm") == 0.127,
+           f"codes={(c1, c2, c3)} has_rc={'routing_constraints' in saved}")
+
+    # V46G: audit_pcb_all 七维全绿 PASS 与单维(重叠)失败即整机 BLOCK
+    clean_board = {
+        "unit": "pcb_mil",
+        "complete_topology": True,
+        "holes": [{"id": "MH1", "kind": "mounting_hole", "net": "", "x": 100, "y": 100, "hole_dia_mil": 118.11, "locked": True}],
+        "components": [
+            {"ref": "U1", "layer": 1, "x": 400, "y": 400, "bbox": [350, 350, 450, 450]},
+            {"ref": "R1", "layer": 1, "x": 700, "y": 400, "bbox": [650, 380, 750, 420]},
+        ],
+        "pad_centers": [
+            {"net": "5V", "layer": 1, "x": 400, "y": 400, "width_mil": 40, "height_mil": 40},
+            {"net": "5V", "layer": 1, "x": 700, "y": 400, "width_mil": 40, "height_mil": 40},
+        ],
+        "tracks": [
+            {"id": "T1", "net": "5V", "layer": 1, "x1": 400, "y1": 400, "x2": 700, "y2": 400, "width_mil": 20},
+        ],
+        "polylines": [],
+        "via_centers": [],
+        "pours": [],
+        "silk_attrs": [
+            {"id": "sa1", "val": "U1", "layer": 3, "rotation": 0, "font_size_mil": 36, "line_width_mil": 6, "bbox": [350, 470, 410, 506]},
+            {"id": "sa2", "val": "R1", "layer": 3, "rotation": 0, "font_size_mil": 36, "line_width_mil": 6, "bbox": [650, 440, 710, 476]},
+        ],
+        "silk_strings": [],
+    }
+    base_holes = prg.extract_protected_holes(clean_board, prg.load_routing_rules())
+    pw_rules = {"nets": [{"net": "5V", "min_width_mm": 0.4}]}
+    pl_rules = {"rules": [{"id": "P1", "type": "near", "ref_a": "U1", "ref_b": "R1", "max_mm": 12.0}]}
+    rep_all_ok = prg.audit_pcb_all(clean_board, baseline=base_holes, placement_rules=pl_rules, power_rules=pw_rules)
+    bad_board = copy.deepcopy(clean_board)
+    bad_board["components"][1]["bbox"] = [420, 380, 520, 420]
+    rep_all_bad = prg.audit_pcb_all(bad_board, baseline=base_holes, placement_rules=pl_rules, power_rules=pw_rules)
+    record("V46G", "audit_pcb_all 七维综合守卫全绿 PASS，任一维(器件重叠)失守即整机 BLOCK",
+           rep_all_ok["overall"] == "PASS" and rep_all_ok["block_count"] == 0
+           and all(g["status"] == "PASS" for g in rep_all_ok["gates"].values())
+           and rep_all_bad["overall"] == "BLOCK" and rep_all_bad["gates"]["check_overlaps"]["status"] == "BLOCK",
+           f"ok={rep_all_ok['overall']}/{ {k: v['status'] for k, v in rep_all_ok['gates'].items()} } bad={rep_all_bad['overall']}")
+
+    # V46H: CLI audit-all --input 离线七维全绿(0)落盘与重叠阻断(1)
+    with tempfile.TemporaryDirectory() as td:
+        b_ok = Path(td) / "board_ok.json"
+        b_bad = Path(td) / "board_bad.json"
+        h_base = Path(td) / "mech.json"
+        out_rep = Path(td) / "audit.json"
+        b_ok.write_text(json.dumps(clean_board), encoding="utf-8")
+        b_bad.write_text(json.dumps(bad_board), encoding="utf-8")
+        h_base.write_text(json.dumps(base_holes), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            ca_ok = prg.main(["audit-all", "--input", str(b_ok), "--baseline", str(h_base), "--json-out", str(out_rep)])
+            ca_bad = prg.main(["audit-all", "--input", str(b_bad), "--baseline", str(h_base)])
+        audit_saved = json.loads(out_rep.read_text(encoding="utf-8")) if out_rep.exists() else {}
+    record("V46H", "CLI audit-all 离线七维全绿(0)并写 JSON 报告，器件重叠阻断(1)",
+           ca_ok == 0 and ca_bad == 1 and audit_saved.get("overall") == "PASS"
+           and len(audit_saved.get("gates") or {}) == 7,
+           f"codes={(ca_ok, ca_bad)} overall={audit_saved.get('overall')}")
+
+    # V46I: known-pitfalls.json 含 PC-08..PC-11（均含 evidence）且 BR-04 已对齐 PC-09
+    kp = json.loads((ROOT / "data" / "known-pitfalls.json").read_text(encoding="utf-8"))
+    by_id = {p["id"]: p for p in kp.get("pitfalls", [])}
+    record("V46I", "known-pitfalls.json 收录 PC-08..11（含实测 evidence）且 BR-04 已对齐 PC-09 禁自动布线",
+           all(k in by_id and by_id[k].get("evidence") for k in ("PC-08", "PC-09", "PC-10", "PC-11"))
+           and "PC-09" in str(by_id.get("BR-04", {}).get("countermeasure", "")),
+           f"pc_keys={sorted(k for k in by_id if k.startswith('PC-'))}")
+
+
 # ───────────────────────── 在线(可选) ─────────────────────────
 def test_live():
     import drc_check as dc
@@ -3845,7 +4054,7 @@ def main():
         pass
     test_gerber(); test_bomcpl(); test_spec(); test_rules_check(); test_workflow_release_drift(); test_privacy_and_fixtures(); test_real_fixtures(); test_skill_spec(); test_guard_and_lint()
     test_gate_revocation(); test_release_hardening(); test_gerber_hardening(); test_gerber_geometry(); test_annular_ring(); test_silk_to_pad(); test_arc_and_round_pad(); test_uncovered_completeness(); test_unknown_aperture_warn(); test_fmt_and_outline_empty(); test_bomcpl_hardening()
-    test_cli_hardening(); test_drc_hardening(); test_export_hardening(); test_pcb_routing_guard(); test_hw_calc(); test_chip_guard(); test_v029_audit_hardening(); test_v030_independent_audit_hardening(); test_schematic_aesthetics_guard(); test_v034_hw_review_hardening(); test_v035_orthogonal_45_chamfer(); test_v036_routing_stability_efficiency(); test_v037_absorbed_patterns(); test_v038_teardrop_guard(); test_v039_incremental_recheck(); test_v040_pad_center_exit_and_diff_pairs(); test_v041_topo_epad_and_rules_extra(); test_v042_review_hardening(); test_v043_schematic_zoning(); test_v044_pcb_silkscreen(); test_v045_schematic_ergonomics()
+    test_cli_hardening(); test_drc_hardening(); test_export_hardening(); test_pcb_routing_guard(); test_hw_calc(); test_chip_guard(); test_v029_audit_hardening(); test_v030_independent_audit_hardening(); test_schematic_aesthetics_guard(); test_v034_hw_review_hardening(); test_v035_orthogonal_45_chamfer(); test_v036_routing_stability_efficiency(); test_v037_absorbed_patterns(); test_v038_teardrop_guard(); test_v039_incremental_recheck(); test_v040_pad_center_exit_and_diff_pairs(); test_v041_topo_epad_and_rules_extra(); test_v042_review_hardening(); test_v043_schematic_zoning(); test_v044_pcb_silkscreen(); test_v045_schematic_ergonomics(); test_v046_senior_hw_sop_and_hard_guards()
     if "--live" in sys.argv:
         test_live()
     fails = [r for r in RESULTS if not r[2]]

@@ -19,10 +19,10 @@
 
 **电气安全/原厂约束/SI·EMC > 结构装配与机械孔 > 板厂制板工艺 > 原生 DRC > 可布线性与回流质量 > 鼠线长度 > 美观**。
 
-- **P1 先定尺子**：先按层数与铜厚加载板厂能力预设、配置 NetClass 与差分规则（经 `scripts/rules_check.py` 复核），再动布局。
-- **P2 冻基线再布局**：冻结机械孔/板框/禁布区白名单，按功能分区与全包络实测 BBox 布局，落地 G1 交接的物理约束。
-- **P3 关键回路先行**：功率/时钟/差分/模拟先布，**走线短直优先、横平竖直（0°/90°）为主干 + 拐角 45° 短切角或圆弧**（硬拦锐角/90° L 形直角/任意角度斜线/悬空残线；控制换层过孔、补回流地孔、不割裂底层参考地），铺铜缝合后 save + 重载。
-- **P4 硬断言收口**：跑 `pcb_routing_guard.py verify-holes` + `check-routing` + `check-power-widths` + `drc_check.py` 严格清零 + 逐层读图。
+- **P1 定尺子**：按层数加载官方预设，跑 `rules_check.py --live --process process.json --save-config rules.json --json-out p1_rules.json`，通读《P3 布线硬约束速查卡》（最严铜间距/过孔下限/差分等长容差/铺铜模式）。
+- **P2 冻孔零重叠布局**：`snapshot` 冻结机械孔 → 按全包络 BBox 分区布局 → `check-overlaps` + ○ `check-placement` **0 BLOCK 后才准画第一根线**（PC-08）。
+- **P3 全手动分优先级布线**：**永久严禁 `autoRouting`/`startAutoRouting`（PC-09）**；按“功率环 → 模拟/时钟 → 差分等长 → 数字 → 密板孤立 SMD GND 主动就近打地孔（PC-11）”手动规划并离线预验算，严格**先建过孔再建走线（PC-10）**，走线定稿后加泪滴并一次性重建铺铜（PC-06/07）。
+- **P4 一次快照七维收口**：`snapshot-board --out board.json` → 一键 `audit-all --input board.json` + `render-svg` + `drc_check.py` 0 错 + 逐项审 WARN。
 
 ## 2. 层叠规划与回流参考平面
 
@@ -107,16 +107,12 @@
   python $S/scripts/pcb_routing_guard.py render-svg --input board.json --out board_preview.svg
   ```
   扫描同网络同层全部铜线、折线、圆弧端点、过孔与铺铜（全部阈值来自 `data/design-rules.json`），检出任一硬阻断即返回 `BLOCK`（退出码 1）；增量迭代传 `--baseline` 时零新增阻断退 `0`（同时报告历史遗留项），最终 G4 放行前须跑全量清零。
-- **布线后电源线宽语义审计（承接 G1 + `hw_calc.py`）**：原生 DRC 不会阻止把 2A 电源线误画成 0.15mm 细信号线；布线完成后用 G1 产出的 `power-widths.json`（模板见 `assets/power-widths.template.json`）运行：
-  ```bash
-  python $S/scripts/pcb_routing_guard.py check-power-widths --rules power-widths.json
-  ```
-  逐段断言所有电源/大电流网络满足声明最小线宽且无未布线网络。
+- **布线后电源线宽审计**：原生 DRC 不拦把大电流线误画成细线，通过 `audit-all --power-rules power-widths.json`（或单跑 `check-power-widths`）逐段核对最小线宽与过孔数。
 - **密脚扇出几何验算**：平行线齐转 45° 时外侧线拐点须延后 $e = p(\sqrt{2}-1)$ 防斜段挤爆间距；密脚交错打过孔后除查孔距外须再核**中间走线穿两孔间**的线-孔净距（均可用 `hw_calc.py fanout-gap --kind bend|via|lane` 确定性验算）。
-- **铺铜后重载与外科手术式改线纪律（PC-04 / PC-05）**：
-  - 局部修复锐角/直角时**严禁 `clearRouting()`**，优先只删改违例线段；对 `check-routing` 标记为 `[焊盘微折线]`（`≤2 mil` 自动布线焊盘吸附短节）的违例，直接删除微折线并将相邻线段端点收拢至精确焊盘中心即可。
-  - 删除带 `primitiveLock=true` 的锁定铜线前须先 `pcb_PrimitiveLine.modify(id, { primitiveLock: false })`；同网同层同宽共线 `create` 会被 EDA 自动合并为单段，多轮改线前必须重读线段坐标。
-  - **延后铺铜与合并收尾纪律**：全新布线或多轮迭代改线期间**不要每轮提前反复铺铜**，先通过增量 `check-routing --only-nets <改动网> --baseline <上次报告.json>` 与 `drc_check.py --baseline <上次drc.json>` 把走线彻底修净（仅当已有旧铺铜阻挡 DRC 判读出现假冲突时才按需单次调用 `rebuildAllCopperRegions()`，PC-04）；全部走线定稿后，统一执行 `pcb_teardrop.py add --manifest teardrops.json` 自动为布线-焊盘连接处（SMD+TH，过孔默认不加）添加安全避让泪滴并一次性重建全部铺铜（PC-06），最后由 Agent 跑一次终验 `verify-holes` + 全板 `check-routing` + `drc_check.py` 并逐层排查**孤岛、碎铜、细铜桥与热焊盘单支臂瓶颈**。
+- **原子写入、延后铺铜与外科手术改线（PC-04/05/06/07/10/11）**：
+  - **先孔后线（PC-10）**：先 9 参 `pcb_PrimitiveVia.create` 放齐过孔再 `pcb_PrimitiveLine.create` 画顶/底层线，避免 4.1.128 增量连通图未缝合导致跨层假 `Connection Error`；
+  - **密板孤立 SMD `GND` 主动打地孔（PC-11）**：被信号线围挡的顶层去耦/IC 地脚主动就近扇出短直地线打独立地孔直下底层地平面；排 `Connection Error` 按 MST 双端点找真孤立焊盘，勿误删正常主地孔；
+  - **局改与延后铺铜（PC-04/05/06/07）**：局部修违例严禁 `clearRouting()`，删微折线（`≤2 mil`）收拢至焊盘中心；删锁定线先解锁、多轮改线前重读坐标防共线合并；迭代期不反复铺铜，用 `--baseline` 增量修净走线，定稿后统一 `pcb_teardrop.py add` 并一次性 `rebuildAllCopperRegions()`（仅返计数），最后 `snapshot-board` + `audit-all` + `drc_check.py` 终验清零并逐层排查孤岛/细铜桥。
 
 ## 7. DFM / DFA / DFT 与丝印收尾
 

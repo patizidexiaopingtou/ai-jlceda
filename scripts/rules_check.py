@@ -22,7 +22,19 @@ import spec_check as sc  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 PRESETS = ROOT / "data" / "rule-presets" / "_all_raw.json"
 
-DUMP_JS = "return await eda.pcb_Drc.getCurrentRuleConfiguration();"
+DUMP_JS = (
+    "const raw = await eda.pcb_Drc.getCurrentRuleConfiguration();\n"
+    "const cfg = (raw && typeof raw === 'object' && raw.config) ? raw.config : raw;\n"
+    "let diffPairs = [];\n"
+    "try {\n"
+    "  if (eda.pcb_Drc && typeof eda.pcb_Drc.getAllDifferentialPairs === 'function') {\n"
+    "    const dps = await eda.pcb_Drc.getAllDifferentialPairs();\n"
+    "    if (Array.isArray(dps)) diffPairs = dps;\n"
+    "  }\n"
+    "} catch (_) {}\n"
+    "const name = (raw && typeof raw === 'object' && raw.name) ? raw.name : null;\n"
+    "return { name, config: cfg, cfg, differentialPairs: diffPairs };"
+)
 
 
 def _oz_key(oz):
@@ -292,6 +304,201 @@ def extract_extra_rule_notes(cfg):
     return notes
 
 
+def _max_cell_across(tables, rows, a, b, scale):
+    if a not in rows or b not in rows:
+        return None
+    vals = [_scaled(_cell(tab, rows, a, b), scale) for tab in tables]
+    vals = [v for v in vals if v is not None]
+    return max(vals) if vals else None
+
+
+def _extract_diff_pair_rule(cfg):
+    """提取差分对规则（线宽、间距、最大等长容差），兼容 4.1.93 与 4.1.128。"""
+    out = {}
+    try:
+        dp_sec = cfg["Physics"]["Differential Pair"]
+        dp = dp_sec.get("differentialPair") or next((v for v in dp_sec.values() if isinstance(v, dict)), None)
+        if not isinstance(dp, dict):
+            return out
+        s = _unit_scale(dp, "Physics.Differential Pair")
+        form = dp.get("form") or {}
+        if not isinstance(form, dict):
+            return out
+        w_min = _min_table_value(form.get("strokeWidthTables"), s, "minValue")
+        w_def = _min_table_value(form.get("strokeWidthTables"), s, "defaultValue")
+        g_min = _min_table_value(form.get("diffPairSpacingTables"), s, "minValue")
+        if w_min is not None:
+            out["min_width_mm"] = round(w_min, 4)
+        if w_def is not None:
+            out["default_width_mm"] = round(w_def, 4)
+        if g_min is not None:
+            out["min_spacing_mm"] = round(g_min, 4)
+        tol_raw = form.get("differentailPairLenTolerMax")
+        if tol_raw is None:
+            tol_raw = form.get("differentialPairLenTolerMax")
+        if tol_raw is not None:
+            tol_s = _unit_scale({"unit": form.get("toleranceUnit") or dp.get("unit") or "mm"}, "Physics.Differential Pair.tolerance")
+            tol_mm = _scaled(tol_raw, tol_s)
+            if tol_mm is not None:
+                out["max_length_tolerance_mm"] = round(tol_mm, 4)
+    except (KeyError, TypeError, AttributeError, ValueError):
+        pass
+    return out
+
+
+def _extract_copper_zone_rule(cfg):
+    """提取铺铜区连接方式（十字花热焊盘 vs 直连），帮助 P3 预判密板 SMD GND 是否需主动打地孔。"""
+    out = {}
+    try:
+        cz = cfg["Plane"]["Copper Zone"]["copperRegion"]
+        s = _unit_scale(cz, "Plane.Copper Zone")
+        form = cz.get("form") or {}
+        mode_map = {0: "thermal_spoke", 1: "direct"}
+        for key, label in (("singleLayerPadModel", "single_layer_pad"), ("multiLayerPadModel", "multi_layer_pad")):
+            sec = form.get(key)
+            if isinstance(sec, dict) and isinstance(sec.get("data"), dict) and sec["data"]:
+                first = next(iter(sec["data"].values()))
+                if isinstance(first, dict):
+                    cm = first.get("connectMode")
+                    out[f"{label}_connect"] = mode_map.get(cm, cm)
+                    lw = _scaled(first.get("lineWidth"), s)
+                    lc = _scaled(first.get("lineClearance"), s)
+                    if lw is not None:
+                        out[f"{label}_spoke_width_mm"] = round(lw, 4)
+                    if lc is not None:
+                        out[f"{label}_spoke_clearance_mm"] = round(lc, 4)
+    except (KeyError, TypeError, AttributeError, ValueError):
+        pass
+    return out
+
+
+def extract_routing_constraints(cfg, oz, inner_oz=None, diff_pairs=None):
+    """P1 定尺子→P3 手动布线硬约束速查卡（零裸阈值，全部来自当前 DRC 规则 JSON）。"""
+    ozk = _oz_key(oz)
+    separate_inner = inner_oz is not None and float(inner_oz) != float(oz)
+    lfilter = "outer" if separate_inner else None
+    card = {
+        "copper_oz": oz,
+        "min_track_width_mm": None,
+        "clearances_mm": {},
+        "strictest_copper_clearance_mm": None,
+        "strictest_clearance_pair": None,
+        "via": {},
+        "differential_pair": _extract_diff_pair_rule(cfg),
+        "defined_diff_pairs": [],
+        "copper_zone": _extract_copper_zone_rule(cfg),
+    }
+    try:
+        track = cfg["Physics"]["Track"].get(ozk)
+        if track:
+            s = _unit_scale(track, f"Physics.Track.{ozk}")
+            val = _extract_track_min(track, s, layer_filter=lfilter)
+            if val is None and lfilter == "outer":
+                val = _extract_track_min(track, s, layer_filter=None)
+            if val is not None:
+                card["min_track_width_mm"] = round(val, 4)
+    except (KeyError, TypeError, AttributeError, ValueError):
+        pass
+    try:
+        t = cfg["Spacing"]["Safe Spacing"].get(ozk)
+        if t:
+            s = _unit_scale(t, f"Spacing.Safe Spacing.{ozk}")
+            rows = t.get("row") or []
+            tabs = _extract_spacing_tables(t, layer_filter=lfilter)
+            if not tabs and lfilter == "outer":
+                tabs = _extract_spacing_tables(t, layer_filter=None)
+            if tabs and rows:
+                pairs = [
+                    ("track_to_track", "Track", "Track"),
+                    ("smd_pad_to_track", "SMD Pad", "Track"),
+                    ("th_pad_to_track", "TH Pad", "Track"),
+                    ("via_to_track", "Via", "Track"),
+                    ("smd_pad_to_via", "SMD Pad", "Via"),
+                    ("th_pad_to_via", "TH Pad", "Via"),
+                    ("via_to_via", "Via", "Via"),
+                    ("smd_pad_to_smd_pad", "SMD Pad", "SMD Pad"),
+                    ("copper_to_edge_track", "Board Outline", "Track"),
+                    ("copper_to_edge_pad", "Board Outline", "SMD Pad"),
+                ]
+                copper_keys = ("track_to_track", "smd_pad_to_track", "th_pad_to_track",
+                               "via_to_track", "smd_pad_to_via", "th_pad_to_via", "via_to_via")
+                for ck, a, b in pairs:
+                    v = _max_cell_across(tabs, rows, a, b, s)
+                    if v is not None:
+                        card["clearances_mm"][ck] = round(v, 4)
+                copper_vals = [(ck, card["clearances_mm"][ck]) for ck in copper_keys if ck in card["clearances_mm"]]
+                if copper_vals:
+                    sk, sv = max(copper_vals, key=lambda kv: kv[1])
+                    card["strictest_copper_clearance_mm"] = sv
+                    card["strictest_clearance_pair"] = sk
+    except (KeyError, TypeError, AttributeError, ValueError):
+        pass
+    try:
+        vs = cfg["Physics"]["Via Size"]["viaSize"]
+        s = _unit_scale(vs, "Physics.Via Size")
+        f = vs["form"]
+        for dst, src in (
+            ("min_drill_mm", "viaInnerdiameterMin"),
+            ("default_drill_mm", "viaInnerdiameterDefault"),
+            ("min_outer_mm", "viaOuterdiameterMin"),
+            ("default_outer_mm", "viaOuterdiameterDefault"),
+        ):
+            v = _scaled(f.get(src), s)
+            if v is not None:
+                card["via"][dst] = round(v, 4)
+    except (KeyError, TypeError, AttributeError, ValueError):
+        pass
+    try:
+        oc = cfg["Spacing"]["Other Spacing"]["otherClearance"]
+        v = _scaled(oc["form"].get("hole2Hole"), _unit_scale(oc, "Spacing.Other Spacing"))
+        if v is not None:
+            card["via"]["min_hole_to_hole_mm"] = round(v, 4)
+    except (KeyError, TypeError, AttributeError, ValueError):
+        pass
+    if isinstance(diff_pairs, list):
+        for dp in diff_pairs:
+            if isinstance(dp, dict):
+                card["defined_diff_pairs"].append({
+                    "name": dp.get("name"),
+                    "positive": dp.get("positiveNet") or dp.get("posNet"),
+                    "negative": dp.get("negativeNet") or dp.get("negNet"),
+                })
+    return card
+
+
+def render_routing_constraints(card):
+    """格式化 P3 手动布线硬约束速查卡，便于在画第一根线前锁定全部尺子。"""
+    lines = ["【P3 布线硬约束速查卡（画第一根线前锁定，避免布完线才被 DRC 返工）】"]
+    if card.get("min_track_width_mm") is not None:
+        w = card["min_track_width_mm"]
+        lines.append(f"  - 最小线宽：{w:.3f}mm ({w / 0.0254:.2f}mil)")
+    if card.get("strictest_copper_clearance_mm") is not None:
+        c = card["strictest_copper_clearance_mm"]
+        t2t = card["clearances_mm"].get("track_to_track")
+        t2t_s = f"（线-线 {t2t:.3f}mm/{t2t / 0.0254:.2f}mil）" if t2t is not None else ""
+        lines.append(f"  - 最严铜间距（{card.get('strictest_clearance_pair')}）：{c:.3f}mm ({c / 0.0254:.2f}mil){t2t_s}")
+    via = card.get("via") or {}
+    if via.get("min_drill_mm") is not None and via.get("min_outer_mm") is not None:
+        lines.append(
+            f"  - 过孔下限：钻径 ≥ {via['min_drill_mm']:.3f}mm ({via['min_drill_mm'] / 0.0254:.1f}mil)，"
+            f"外径 ≥ {via['min_outer_mm']:.3f}mm ({via['min_outer_mm'] / 0.0254:.1f}mil)"
+            + (f"，孔边-孔边 ≥ {via['min_hole_to_hole_mm']:.3f}mm" if via.get("min_hole_to_hole_mm") is not None else "")
+        )
+    dp = card.get("differential_pair") or {}
+    if dp.get("max_length_tolerance_mm") is not None:
+        tol = dp["max_length_tolerance_mm"]
+        sp = dp.get("min_spacing_mm")
+        sp_s = f"，最小差分间距 {sp:.3f}mm ({sp / 0.0254:.1f}mil)" if sp is not None else ""
+        lines.append(f"  - 差分对约束：最大等长容差 ≤ {tol:.3f}mm ({tol / 0.0254:.1f}mil){sp_s}")
+    if card.get("defined_diff_pairs"):
+        names = ", ".join(f"{x.get('name')}({x.get('positive')}/{x.get('negative')})" for x in card["defined_diff_pairs"])
+        lines.append(f"  - 板卡已定义差分对：{names}")
+    cz = card.get("copper_zone") or {}
+    if cz.get("single_layer_pad_connect") == "thermal_spoke":
+        lines.append("  - 铺铜连接：单层 SMD 焊盘为十字花热焊盘（密板被围挡的 SMD GND 焊盘须主动就近打地孔直下底层地平面，见 PC-11）")
+    return "\n".join(lines)
+
+
 def load_config(path=None, preset=None):
     if preset:
         allp = json.loads(PRESETS.read_text(encoding="utf-8"))
@@ -299,8 +506,11 @@ def load_config(path=None, preset=None):
             raise KeyError(f"预设 {preset!r} 不存在。可选：{list(allp)}")
         return allp[preset], f"官方预设：{preset}"
     d = json.loads(Path(path).read_text(encoding="utf-8"))
-    if isinstance(d, dict) and "config" in d and "Spacing" not in d:
-        d = d["config"]
+    if isinstance(d, dict) and "Spacing" not in d:
+        if isinstance(d.get("config"), dict):
+            d = d["config"]
+        elif isinstance(d.get("cfg"), dict):
+            d = d["cfg"]
     if not isinstance(d, dict) or "Spacing" not in d:
         raise KeyError("不是规则配置 JSON（缺少 Spacing 段）")
     return d, f"文件：{path}"
@@ -378,7 +588,8 @@ def main(argv=None):
     ap.add_argument("--preset", help="用 data/rule-presets 里的官方预设，如 'JLCPCB Capability(Two Layers Board)'")
     ap.add_argument("--live", action="store_true", help="直接通过内置 CLI 只读拉取当前 PCB 规则配置（免去 dump-js → exec 三步）")
     ap.add_argument("--save-config", help="配合 --live 将拉取到的规则 JSON 落盘留证（默认拒绝覆盖）")
-    ap.add_argument("--overwrite", action="store_true", help="允许 --save-config 覆盖已有文件")
+    ap.add_argument("--json-out", help="可选：输出结构化核查结果与 P3 布线硬约束速查卡 JSON")
+    ap.add_argument("--overwrite", action="store_true", help="允许 --save-config / --json-out 覆盖已有文件")
     ap.add_argument("--process", help="工艺声明 JSON（layers/copper_oz 必填；--dump-js 时可省）")
     ap.add_argument("--dump-js", action="store_true", help="只打印用于导出当前规则配置的 JS（交给 cli_client exec）")
     a = ap.parse_args(argv)
@@ -391,24 +602,47 @@ def main(argv=None):
         ap.error("需要 --process（不猜工艺）")
     try:
         process = sc.load_json(a.process)
+        diff_pairs = None
         if a.live:
             import cli_client as bc
             live_data = bc.execute(DUMP_JS)
-            if not isinstance(live_data, dict) or not isinstance(live_data.get("cfg"), dict):
+            if not isinstance(live_data, dict):
                 raise ValueError(f"CLI 返回规则配置结构异常：{type(live_data).__name__}")
+            cfg = live_data.get("config") if isinstance(live_data.get("config"), dict) else live_data.get("cfg")
+            if not isinstance(cfg, dict):
+                raise ValueError(f"CLI 返回规则配置缺少 config/cfg 字段：{list(live_data.keys())}")
+            diff_pairs = live_data.get("differentialPairs")
             if a.save_config:
                 sp = Path(a.save_config)
                 if sp.exists() and not a.overwrite:
                     raise ValueError(f"输出文件已存在，拒绝覆盖：{sp}（如需覆盖请传 --overwrite）")
                 sp.write_text(json.dumps(live_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            cfg = live_data["cfg"]
             label = f"在线当前规则({live_data.get('name') or '未命名'})"
         else:
+            raw_top = json.loads(Path(a.config).read_text(encoding="utf-8")) if a.config else None
+            if isinstance(raw_top, dict):
+                diff_pairs = raw_top.get("differentialPairs")
             cfg, label = load_config(a.config, a.preset)
         for need in ("layers", "copper_oz"):
             if process.get(need) is None:
                 raise ValueError(f"process 缺少必填字段 {need}（不猜工艺，请用户声明）")
         results, summary, meas, notes, code = run(cfg, process)
+        rcard = extract_routing_constraints(cfg, process["copper_oz"], inner_oz=process.get("inner_copper_oz"), diff_pairs=diff_pairs)
+        if a.json_out:
+            outp = Path(a.json_out)
+            if outp.exists() and not a.overwrite:
+                raise ValueError(f"输出文件已存在，拒绝覆盖：{outp}（如需覆盖请传 --overwrite）")
+            outp.parent.mkdir(parents=True, exist_ok=True)
+            outp.write_text(json.dumps({
+                "source": label,
+                "process": process,
+                "exit_code": code,
+                "summary": summary,
+                "measurements": meas,
+                "routing_constraints": rcard,
+                "results": results,
+                "notes": notes,
+            }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     except Exception as e:
         if type(e).__name__ == "BridgeError" or isinstance(e, (ValueError, KeyError, OSError, AttributeError, TypeError)):
             print(f"BLOCKED: {e}", file=sys.stderr)
@@ -417,6 +651,7 @@ def main(argv=None):
     print(f"规则门禁｜{label}")
     print("注意：下列“实测”是 DRC 规则里允许的最小值，不是设计实际值；DRC 通过只代表满足这些规则。")
     print(sc.render(results, summary, process, code))
+    print(render_routing_constraints(rcard))
     for n in notes:
         print("  注：", n)
     print("规则里没有覆盖（需人工确认或交给 DRC/Gerber 复核）：丝印字高、丝印到焊盘、孔环、插件孔间距、阻焊桥实测")

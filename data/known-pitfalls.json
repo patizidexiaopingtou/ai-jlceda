@@ -26,9 +26,9 @@
     {
       "id": "BR-04",
       "area": "cli",
-      "symptom": "autoRouting 内部有 900s 硬上限，超时后中间结果不提交",
-      "countermeasure": "大板分网络批次；CLI --timeout 需≥900000ms",
-      "evidence": "开发期实测 2026-10-30 + 官方 autorouting 文档"
+      "symptom": "autoRouting 内部有 900s 硬上限，超时后中间结果不提交，且破坏分区与参考地完整性",
+      "countermeasure": "本 skill 已由 PC-09 永久禁止调用 autoRouting/startAutoRouting（cli_client.py 静态红线拦截），所有 PCB 必须按分区与短直正交+45°短切角规范全手动布线",
+      "evidence": "开发期实测 2026-10-30 + 2026-12-18 RBrigSensor PCB17_1 实测收口"
     },
     {
       "id": "BR-05",
@@ -209,7 +209,7 @@
       "id": "SC-06",
       "area": "schematic",
       "symptom": "在已有关联 PCB 的工程中删除并重建原理图无名局部导线（如 Buck FB 反馈线）后，EDA 会为该无名网络分配全新的自动网名（如 $1N19117 变为 $1N19153）；原理图三参 ERC 与美观性体检均为 0 误报，但 PCB 侧原生 DRC 报 Netlist Error（原理图与 PCB 网表不一致）",
-      "countermeasure": "只要对关联了 PCB 的原理图做过删/建导线，保存后必须在 PCB 侧跑 drc_check.py 确认零 Netlist Error；若检出仅自动网名变更，用 sch_Netlist.getNetlist() 对比 PCB 器件焊盘网络（pcb_PrimitiveComponent.getAllPinsByPrimitiveId），同步更新对应焊盘与走线网名或受控同步网表",
+      "countermeasure": "只要对关联了 PCB 的原理图做过删/建导线，保存后必须在 PCB 侧跑 drc_check.py 确认零 Netlist Error；若检出仅自动网名变更，用 sch_Netlist.getNetlist() 同步 PCB 焊盘/走线/过孔/Fill 网名（另见 SC-11），随后执行 eda.pcb_Document.importChanges(undefined, true) 刷新内部网表快照并保存复核",
       "evidence": "2026-12-13 EDA 4.1.128 重量(RBrigSensor) P1 重构 U1.FB 导线后实测：P1 ERC=0 但 PCB17_1 报 Netlist Error（R2.1/R4.1/U1.3 从 $1N19117 变为 $1N19153），同步焊盘与走线网名后 DRC 归零"
     },
     {
@@ -295,6 +295,34 @@
       "symptom": "EDA 4.1.128 中画布独立网络标签（.epru 源码中 key='_NETLABEL_'、parentId=''）不会被 sch_PrimitiveAttribute.getAll() 返回，删导线后极易残留悬空无用/空网络标签（蓝色 +LABEL 残影）",
       "countermeasure": "schematic_aesthetics_guard.py 在线模式自动通过 sys_FileManager.getDocumentFile() 解析 .epru 中的 _NETLABEL_ 与空网络旗，检出空/孤立网络标签直接报 BLOCK(SCH.AESTH.EMPTY_OR_ORPHAN_NETLABEL) 并给出 ID，用 sch_SourcePrimitiveAttribute.removeNetLabel 清除",
       "evidence": "2026-12-17 EDA 4.1.128 ExtCtrlBox-V0.10 实测：getAll() 返回 0 处而源码 .epru 与渲染图存在 13 处悬空 _NETLABEL_，经 removeNetLabel 清除后归零"
+    },
+    {
+      "id": "PC-08",
+      "area": "pcb",
+      "symptom": "嘉立创 EDA 原生 DRC 预设默认仅校验铜层焊盘最小间距，不阻断同层元器件外包络/本体丝印重叠及器件近边越界，导致板上多对器件叠压而原生 DRC 仍报 0 错",
+      "countermeasure": "布局完成与布线收口前必须运行零配置全板器件防重叠守卫 pcb_routing_guard.py check-overlaps（已同步内嵌进 check-placement 与 audit-all），合并器件本体与全部焊盘 getPrimitivesBBox 实测全包络，硬阻断同层重叠（PCB.PLACE.COMPONENT_OVERLAP）与出板框（PCB.PLACE.OUT_OF_BOARD）",
+      "evidence": "2026-12-18 EDA 4.1.128 重量(RBrigSensor) PCB17_1 实测：直径 30mm 圆板存在 26 对同层器件全包络重叠且原生 DRC 0 间距错，纳入 check-overlaps 硬守卫后彻底拦截"
+    },
+    {
+      "id": "PC-09",
+      "area": "pcb",
+      "symptom": "调用 pcb_Document.autoRouting / startAutoRouting 自动布线会破坏功率换流环与敏感模拟差分分区、割裂双层板底层参考地、引入大量低质量绕线与直角微折，并易触发 900s 卡死超时",
+      "countermeasure": "严禁调用 autoRouting / startAutoRouting（已纳入 cli_client.py 静态红线硬拦截）；所有 PCB 走线必须按功能分区、电源/模拟优先与短直正交+45°短切角规范全手动规划并经 pcb_PrimitiveLine / pcb_PrimitiveVia 写入，随后通过 audit-all + drc_check.py 验收",
+      "evidence": "2026-12-18 EDA 4.1.128 重量(RBrigSensor) PCB17_1 实测与工程规范收口"
+    },
+    {
+      "id": "PC-10",
+      "area": "pcb",
+      "symptom": "EDA 4.1.128 中若先批量调用 pcb_PrimitiveLine.create 画出顶/底层走线，之后再调用 pcb_PrimitiveVia.create 补打换层过孔，过孔的 getAdjacentPrimitives() 与 getEntireTrack() 虽已连通，但增量 DRC 连通图可能未将既有底层线段与新过孔缝合，导致全部跨层信号网报假 Connection Error",
+      "countermeasure": "手动脚本布线严格遵循原子写入顺序：先创建全部过孔（9 参 pcb_PrimitiveVia.create(net,x,y,hole,dia,0,null,null,false)）→ 再创建与过孔相连的顶/底层线段（或重建既有底层线段）→ 最后重建覆铜 rebuildAllCopperRegions() 并 save()，随后跑 drc_check.py 核验",
+      "evidence": "2026-12-18 EDA 4.1.128 重量(RBrigSensor) PCB17_1 实测：先线后孔导致 6 个换层信号网报 22 条 Connection Error；改为先建过孔再重建底层线段后全部瞬间归零"
+    },
+    {
+      "id": "PC-11",
+      "area": "pcb",
+      "symptom": "EDA 4.1.128 原生 DRC 的 Connection Error 按最小生成树飞线输出全部唯一端点，会把已连通底层主地平面的相邻 GND 过孔/焊盘一并列为报错对象，极易误判为主地平面失效或误删正常地孔（常伴随 PC-07 密板顶层被围挡 SMD GND 焊盘孤立）",
+      "countermeasure": "双层/多层密板布线阶段对所有被信号线包围的顶层 SMD GND 焊盘（尤其是去耦电容与 IC 地脚），主动就近扇出短直正交/45°地线并打独立合规 GND 过孔直下底层完整地平面（避开盘中孔且满足最小间距）；排查 Connection Error 时按飞线双端点成对定位真实孤立焊盘，切勿误删已连通主地过孔",
+      "evidence": "2026-12-18 EDA 4.1.128 重量(RBrigSensor) PCB17_1 实测：17 颗孤立顶层 SMD GND 焊盘引发 20 条 GND Connection Error（含 3 颗已通底层的参考地孔）；为 17 颗 SMD 焊盘就近补齐 16 颗地孔与 18 段短地线并重铺铜后 20 条瞬间归零"
     }
   ]
 }
