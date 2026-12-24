@@ -35,6 +35,14 @@
 - 网表属性含 `Supplier` / `Supplier Part`（C 编号）/ `Manufacturer(Part)` / `JLCPCB Part Class` / `Add into BOM` / `Convert to PCB`。
 - `ELIB_DeviceJlcLibraryCategory` 只有 `STANDARD`（基础）与 `EXTEND`（扩展）两个成员。
 
+## 已有工程 BOM 归一化（降 SKU / 降扩展库）推荐执行顺序
+
+对已有量产板或成熟原理图做同参数合料（保留电气裕量前提下合并多品牌/低价/基础库料号）时，严格按三段隔离推进（详见 `SC-21/SC-22/PC-20`）：
+
+1. **离线全量盘点与安全分组**：显式切至目标主原理图页后用 `sys_FileManager.getSchematicFile()` 一次性拉取全页 `.epru` 解析全板 BOM，按「**批次 1：0 改焊盘同封装合料**」与「**批次 2：跨封装合料**（0603↔0402、D5↔D6.3 等）」分组；每组核对耐压/功率/精度/介质/温漂/封装电流与极性（二极管 K/A、电解 +/- 逐脚复核）。
+2. **三段独立同步 PCB 验收**：按 **0 改焊盘批次 → 用户器件标准化单项（先离线仿真防 2 层板定制 BGA 新增 NC 球撞死顶层走线）→ 跨封装批次** 顺序分步执行；每段在原理图走 `replace` 或 `remove(withWires:false)+add` + 画布 `modify(newId, { uniqueId: oldUid })` 还原 UID 保 PCB 映射不断，三参 ERC 0 悬空后再同步 PCB，段尾 `save()` + 严格 DRC 0 错误 + `snapshot-board` 留基线。
+3. **跨封装局部让位与终审**：跨封装同步后仅微调确有冲突的目标器件位姿与局部走线，以 `board_old` vs `board_new` 验证所有非目标器件 0 移位，并重新导出原理图包核算最终 SKU 与扩展库减量。
+
 ## 仅在做 SMT 时才用（备注）
 
 换料费（官方 member.jlc.com，2026-10-30）：经济型 基础库 0 元 / 扩展库 20 元·种；标准型 基础与扩展均 8 元·种。BOM 若填了嘉立创编号，**以编号为准**，错误编号比没有编号更危险。这些属于下单阶段，不在本 skill 流程内。

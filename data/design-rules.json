@@ -129,7 +129,14 @@
       "power_width_tol_mm": 0.005,
       "power_via_cluster_radius_mm": 3.0,
       "power_via_min_drill_mm": 0.25,
-      "pad_micro_stub_max_len_mil": 2.0
+      "pad_micro_stub_max_len_mil": 2.0,
+      "frozen_pos_tol_mil": 2.0,
+      "high_speed_net_patterns": [
+        "X24", "32K", "CLK", "PCLK", "MCLK", "BCLK", "LRCLK", "OSC", "XTAL", "XIN", "XOUT",
+        "D\\+", "D-", "DP\\d", "DM\\d", "HSD", "USB", "HDMI", "PCIE", "SATA", "MIPI", "CSI", "DSI", "LVDS",
+        "DDR", "SDRAM", "RMII", "RGMII", "MDIO", "MDC", "TX\\d", "RX\\d", "TX\\+", "TX-", "RX\\+", "RX-",
+        "SD_D", "SD_C", "EMMC", "SPI", "I2S", "RF_ANT", "ANT_"
+      ]
     },
     "silkscreen": {
       "allowed_designator_rotations_deg": [0],

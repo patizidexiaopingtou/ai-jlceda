@@ -323,6 +323,125 @@
       "symptom": "EDA 4.1.128 原生 DRC 的 Connection Error 按最小生成树飞线输出全部唯一端点，会把已连通底层主地平面的相邻 GND 过孔/焊盘一并列为报错对象，极易误判为主地平面失效或误删正常地孔（常伴随 PC-07 密板顶层被围挡 SMD GND 焊盘孤立）",
       "countermeasure": "双层/多层密板布线阶段对所有被信号线包围的顶层 SMD GND 焊盘（尤其是去耦电容与 IC 地脚），主动就近扇出短直正交/45°地线并打独立合规 GND 过孔直下底层完整地平面（避开盘中孔且满足最小间距）；排查 Connection Error 时按飞线双端点成对定位真实孤立焊盘，切勿误删已连通主地过孔",
       "evidence": "2026-12-18 EDA 4.1.128 重量(RBrigSensor) PCB17_1 实测：17 颗孤立顶层 SMD GND 焊盘引发 20 条 GND Connection Error（含 3 颗已通底层的参考地孔）；为 17 颗 SMD 焊盘就近补齐 16 颗地孔与 18 段短地线并重铺铜后 20 条瞬间归零"
+    },
+    {
+      "id": "SC-16",
+      "area": "cli",
+      "symptom": "多板/多 PCB 工程中调用 eda.pcb_Net.getNetlist() 返回的是所有已打开 PCB 页签的网表字符串数组（而非仅当前激活 PCB 的单个字符串）；按索引 0 硬读会读到其他板卡的网表导致严重串板误判",
+      "countermeasure": "解析 pcb_Net.getNetlist() 时兼容字符串与字符串数组，按当前画布 pcb_PrimitiveComponent.getAll() 位号集合最大交集精确匹配当前 PCB 网表（已固化于 scripts/sch_pcb_sync_guard.py）",
+      "evidence": "2026-12-18 EDA 4.1.128 liftergral 多板工程实测：依次打开 lora扩展板/RBrigSensor/地磁+倾角 后 pcb_Net.getNetlist() 返回长度 3 的数组，索引 0 恒为 lora扩展板"
+    },
+    {
+      "id": "SC-17",
+      "area": "schematic",
+      "symptom": "两类高频 SCH↔PCB 同步事故：(1) 原理图更换更大尺寸符号或整理版面导致器件引脚脱焊悬空（CHECKFLOATPIN/SHOWFLOATING）时，若未先清零原理图 ERC 就盲目执行 pcb_Document.importChanges(undefined, true)，会把 PCB 上原本正常的网络与供电回路全部清空；(2) 原理图仅修改阻容 Value/MPN/立创 C 编号/Add into BOM（未改封装与网络）时，PCB 原生 DRC 可能不报 Netlist Error，导致后续导出 PCB BOM/坐标贴错料",
+      "countermeasure": "任何原理图编辑完成后、以及进入 PCB 布局/布线/改板前，必须运行 scripts/sch_pcb_sync_guard.py 对账器件增删、封装、Value/MPN/C 编号/BOM、引脚网络与铜层孤网：若原理图含新增悬空 ERC（DO_NOT_IMPORT_TO_PCB），严禁导入 PCB，必须先修原理图脱焊；旧板改版可传 --baseline-erc 过滤历史 NC 脚；仅在核对只读 Diff 无误后，才对实质变更执行 importChanges(undefined, true)（见原理图→PCB 同步触发矩阵）",
+      "evidence": "2026-12-18 EDA 4.1.128 liftergral 实测：lora扩展板(U1/L1/R3/U2.11/R14/R15 共 12 脚)与地磁+倾角(U5/L2/C10/C15/R8/R9 共 16 脚)均因替换宽版 SY8201ABC 符号/移件脱焊报 ERC 与 PCB Netlist Error，而 PCB 侧保留原正常网络；引入 sch_pcb_sync_guard.py 精准拦截 DO_NOT_IMPORT_TO_PCB 并完成修复"
+    },
+    {
+      "id": "SC-18",
+      "area": "schematic",
+      "symptom": "EDA 4.1.128 画布 sch_PrimitiveWire.create 在传入非正交斜线(dx!=0 && dy!=0)、与现有线段共线重叠或过短(<10mil)线段时直接抛 EXECUTION_ERROR create failed!；另外调用 sch_PrimitiveComponent.modify(id, {addIntoBom, otherProperty}) 修改 BOM 开关或属性时可能报 Cannot destructure property 'cmdKey' of 'i' as it is undefined",
+      "countermeasure": "画布连线严格拆分为水平/垂直正交段且长度 >=10mil；给既有无名导线补挂网络名优先用 sch_PrimitiveComponent.createNetPort('BI', net, x, y, 0)；修改器件 addIntoBom / otherProperty（如将射频 π 匹配并联电容设为 NC(DNP) 不入 BOM）一律走组件实例 c.toAsync() → c.setState_AddIntoBom(false) → c.setState_OtherProperty(op) → await c.done()",
+      "evidence": "2026-12-21 EDA 4.1.128 TowerMon-V2.1 实测：P06/P07 画布斜线与 5mil 短线触发 create failed!，P11 将 C312/C313 改为 NC(DNP) 时 sch_PrimitiveComponent.modify 报 cmdKey 错误，改用实例 toAsync()+done() 一次成功且网表 Add into BOM=no"
+    },
+    {
+      "id": "PC-12",
+      "area": "pcb",
+      "symptom": "旧板增量改版（轨道 B，保留已量产验证的核心布线不动）常发生三类破坏：(1) 新 SMD 器件仅避开老器件 BBox 却压在未改动冻结网络的 Top 层铜线上，触发数百条 Clearance Error；(2) 清理搬家网络旧铜时只删 Line/Via 未同步删 Fill（旧焊盘泪滴）与 Arc，残留在原坐标的旧泪滴继续触发 Connection Error 与 Clearance Error；(3) 缺乏冻结区前后自动化对账，易误删或误移未涉及变动的已验证走线与过孔",
+      "countermeasure": "旧板增量改版强制先用 snapshot-board 冻结原板基线，新/移器件落位必须同时避开固定器件 BBox 与冻结网络 Top 层走线（Frozen-Copper-Aware Placement）；清理明确搬家网络旧铜须同步删除 Line + Via + Fill(旧泪滴) + Arc 四件套（呼应 SC-11）；布线后运行 pcb_routing_guard.py verify-frozen --baseline board_old.json --current board_new.json 断言未涉及改动网络的器件/走线/过孔 100% 完好",
+      "evidence": "2026-12-21 EDA 4.1.128 TowerMon-V2.0→V2.1（447 器件/5300 线）增量改版实测：首次布局未考虑冻结 Top 走线压到 LCD/ETH1X 触发数百条 Clearance Error，且搬家网络残留 27 块旧泪滴触发 Connection Error；启用冻结铜线禁布区 + 四件套清理 + verify-frozen 守卫后未变动核心走线 100% 零破坏"
+    },
+    {
+      "id": "PC-13",
+      "area": "pcb",
+      "symptom": "基于 snapshot-board 导出的 board.json 做离线避障布线或净距预检时，若按惯性读取 line['width'] 或 via['outer_d'] 会因键名不匹配恒退回默认细线值（实际字段名为 line['w'] 与 via['dia']），且忽略既有 Fill/Region/Arc/Polyline 实心铜块，导致新建走线穿擦 40–60 mil 粗电源线或实心铜皮引发上千条 Clearance Error",
+      "countermeasure": "读取 board.json 时统一使用 line['w']（mil）与 via['dia']（mil），并将全板保留的 Fill / Region / Arc / Polyline 精确 BBox 全部纳入离线障碍图；Windows PowerShell 下脚本读入用户 JSON 统一采用 utf-8-sig 兼容 UTF-8 BOM",
+      "evidence": "2026-12-21 EDA 4.1.128 TowerMon-V2.1 实测：board.json 中 40mil 5V 主干(e36/e144)与 60mil GND_EARTH(e700) 的线宽键为 w、过孔外径键为 dia；修正字段名并纳入 92 块 Fill/Region 障碍后，Clearance Error 单轮直接压降 63%"
+    },
+    {
+      "id": "SC-19",
+      "area": "schematic",
+      "symptom": "选用半孔贴片无线/RF 模组（如不带板载 PCB/陶瓷天线的 WiFi、BLE、LoRa、4G 模组）时，易误以为模组内置天线而将 RF/ANT 射频馈点脚留空未接，导致成品出厂无外接天线座只能手工飞线或无线信号严重失效",
+      "countermeasure": "无线模组入图前必须按原厂手册核实天线形态（内置 PCB/陶瓷天线 vs 纯外接 RF 馈点）；凡无内置天线的模组严禁将 RF 脚悬空 NC，必须在原理图配齐 π 型匹配/0Ω 预留与 IPEX/SMA 天线座（或明确外接焊盘），并在 PCB 上紧贴板边走最短 50Ω 微带线并做好包地与天线区净空",
+      "evidence": "2026-12-22 EDA 4.1.128 实测：半孔贴片 WiFi 模组(BL-M8188FU3)左侧 Pin 6 RF 馈点无板载天线且在原理图未挂 IPEX 座子导致焊盘悬空，纳入通用无线模组原理图与布局核查项"
+    },
+    {
+      "id": "PC-14",
+      "area": "pcb",
+      "symptom": "旧板改版扩充某侧板框后，仅将表贴单件接口（如 USB/TF 卡槽/按键）外移至新板边，却遗漏通过双排母/排针架空插接的子板外设（如带 SIM 卡槽的 4G 通信模组排母），导致子板仍缩在板内无法从外壳板边插拔",
+      "countermeasure": "PCB 改版扩框时必须全量盘点全部透壳/板边插拔外设——含单件接口与通过排母/连接器间接定位的插接子板——并按原板相对定位与板边伸出量同步外扩（同时保持双排母之间原始精确间距 0 误差），布局后逐一核对接口开口朝向与板边齐平度",
+      "evidence": "2026-12-22 EDA 4.1.128 实测：右侧板框外扩 +25mm 后 USB1/J4 已外移，但 4G+SIM 子板双排母 H1/H2 仍停留在旧板边内侧；将 H1/H2/J4 保持原相对位置整体右移 +25mm 并调整开关键至底边电源侧后板边结构与右侧空间全面理顺"
+    },
+    {
+      "id": "PC-15",
+      "area": "pcb",
+      "symptom": "旧板改版删除原板接口或电路（如外接麦克风座、废弃网口或升压模块）时，在保留未变动老布线的过程中易遗留通往已删焊盘位置的死胡同悬空老走线（Dead-end Stubs），既形成天线效应/EMI 隐患，又白白占据顶/底层关键布线走廊",
+      "countermeasure": "删除旧器件或更改外设位置后，必须按网络追踪并清理通往已删除焊盘的悬空残段老线（保留有效元器件间互联短线），并结合 check-routing 的 PCB.ROUTE.DANGLING_STUB 硬断言确保无死端残线遗留",
+      "evidence": "2026-12-22 EDA 4.1.128 实测：旧外接麦克风座删除改为板载贴片咪头后，AUD_MIC+ 仍残留 7 段通往旧座子坐标的死胡同老线阻挡顶边走廊，清理后同步消除残线隐患并释放通道"
+    },
+    {
+      "id": "PC-16",
+      "area": "pcb",
+      "symptom": "高密双层板增量改版中存在三类高频布线失败：(1) 对 pitch <= 0.5mm 密脚 IC（QFN/交换芯片/HUB）逐脚贪心布线时，先画脚就近拐弯会直接封死相邻脚出口；(2) 离线避障读取焊盘时，部分大通孔/定位孔在快照中 w/h 极小而 hole 很大且机械孔无网，直接按 w/h 算距会导致走线穿孔报 Clearance Error；(3) 密脚旧空脚新启用时被门口普通低速老线横切挡死，一刀切锁死全部老线会导致无解",
+      "countermeasure": "(1) 密脚 IC 必须先同步成束平行阶梯扇出全部相邻引脚至安全展开间距并锁定扇出段，再路由主干；(2) 离线避障对所有通孔焊盘强制取 eff_size = max(w, hole + ring) 且将 board['holes'] 无网孔全量纳入障碍图；(3) 改版布线采用“高速老线永久硬锁定（时钟/晶振/DDR/差分/USB/ETH/MIPI/SDIO/SPI 零触碰）+ 普通低速老线受控微调并立即闭环重连”分级策略，并用 pcb_routing_guard.py verify-frozen --allow-low-speed-adjust 审计放行",
+      "evidence": "2026-12-22 EDA 4.1.128 实测：16 路 0.4mm 以太网脚与 0.35mm QFN-128 密脚改为同步成束阶梯扇出 + max(w, hole+8) 大孔避障 + 仅微调门口低速老线后，成束扇出成功率达 95%+ 且 Clearance Error 清零"
+    },
+    {
+      "id": "SC-20",
+      "area": "schematic",
+      "symptom": "sch_SourcePrimitiveComponent 无 getAll() 方法，且 updateAttribute 仅修改属性显示与位置而不改网络值；通过删建导线改接电源/地符号易导致关联 PCB 出现 $1N 自动网名漂移；此外 PCB 上用 pcb_PrimitiveComponent.modify(id, {x, y, rotation}) 搬移旋转双端无源件后，仅凭旋转角心算极易把两端网络接反，且 pcb_PrimitiveVia.create 的第 4/5 参易将孔径与外径颠倒",
+      "countermeasure": "仅切换既有电源/地网络旗网名（如机壳地改回 GND）时，先用 sch_SourcePrimitiveComponent.get 核实原始坐标与旋转角，原位执行 removeNetFlag + addNetFlag({ type: 'Ground'|'Power', net, x, y, rotation, mirror })，不碰导线与器件、零 $1N 漂移；PCB 搬移旋转器件后布线前须回读 pcb_PrimitivePad.getAll() 核实各网络焊盘绝对坐标（反向即 +180° 翻正再回读）；建孔严格核准 pcb_PrimitiveVia.create(net, x, y, holeDiameter, diameter) 孔径在前、外径在后",
+      "evidence": "2026-12-24 EDA 4.1.128 多口接口与机壳地重构实测：原位 removeNetFlag + addNetFlag 替换 4 个接地网络旗实现 0 悬空 ERC 与 0 $1N 漂移；搬移旋转 3 颗端接/泄放无源件后按回读焊盘坐标连线一次达成 0 DRC"
+    },
+    {
+      "id": "PC-17",
+      "area": "pcb",
+      "symptom": "旧板曾为隔离/机壳地屏蔽孔、高压件或迁出器件设置显式 PROHIBIT COPPER 禁铺区（REGION）；改版将该焊盘改回主地 GND 或迁走原器件后，若未同步清理原位历史禁铺块，重铺铜时会反锁阻挡主地铜皮接入，直接引发 Connection Error 或残留无效空洞；此外 snapshot-board 若直接返回 pcb_PrimitivePour.getState_ComplexPolygon() 原始对象易触发大板卡顿，且仅筛 ruleType=6(NO_FILLS) 会漏采普通铜皮禁铺区",
+      "countermeasure": "执行器件搬移或引脚改网（尤其将机壳地/隔离焊盘改回主地 GND）同步进 PCB 后，须同步核查并清理锚定在旧位置或已改回主地焊盘上的失效 PROHIBIT COPPER 禁铺区再重铺铜；snapshot-board 对铺铜外框经 getSource() 安全序列化为纯数组，并新增 prohibit_regions 采集全板禁铺区以便离线审计",
+      "evidence": "2026-12-24 EDA 4.1.128 改版实测：底边四联插座外壳穿孔由机壳地改回 GND 后，同步移除其上方 6 块与迁出高压电容原位 1 块失效 PROHIBIT COPPER 禁铺区，重铺后 10 颗外壳穿孔全数低阻并入主地且原生 DRC 归零"
+    },
+    {
+      "id": "PC-18",
+      "area": "pcb",
+      "symptom": "全板禁铺区审查与重铺铜常出现三类误判：(1) 盲从旧工程“已锁定”禁铺块，误留无物理/安规依据的遗留区（如低压 SELV 直流 PPTC 保险丝顶层禁铺、长端接网路上仅框个别阻容却不抬升整网木桶耐压的孤立禁铺，或将外接 IPEX 天线的屏蔽罩无线模组误作板载天线留空）；(2) 同批多颗 1.5kV 隔离网络变压器仅单颗单层设禁铺，其余漏设或中带残留无走线纯缝合 GND 过孔，且遗漏 2kV 跨接安规阻容中带与金属屏蔽壳穿孔净空；(3) 密线双层板仅做单轮缝合地孔会漏掉顶底层同时被走线围合的“双层均无铜”孤岛",
+      "countermeasure": "(1) 逐块按第一性原理独立裁决禁铺去留（严禁以“原工程已锁定”为保留依据）：按实际电压等级与 IPC-2221 间隙、PPTC 主散热路径（80%+ 经端头铜箔）、绝缘木桶原理（整网最短爬电距离）及天线形态（外接 IPEX 屏蔽模组本体与 50Ω 馈线须满铺参考地，仅板载辐射体全层禁铺；一体成型全屏蔽电感正常铺地）独立判断；(2) 所有对外 1.5kV 隔离变压器统一对称设置双层 MULTI 锁定的 NO_POURS([7]) 中带禁铺（先移除中带内无走线纯缝合 GND 过孔；板内背靠背无高压隔离且底层过高速差分线的磁件不得割裂对层参考地），同步补齐 2kV 跨接阻容体下与网口金属屏蔽孔周边双层禁铺；(3) 基于真实 Gerber（支持 LPD/LPC 与 G36/G37）全障碍避障分两轮迭代打缝合地孔（首轮填单面空洞，次轮以首轮新铺对层地铜为跳板填双层孤岛），逐颗实测制造层双面有效落铜（0 单面废孔）并配合原生 DRC 清零与 verify-frozen 验收",
+      "evidence": "2026-12-24 EDA 4.1.128 双层多口以太网+射频主控板实测：独立复审清理 4 处失效/无依据禁铺（含 2 处历史锁定区：24V/4A PPTC 顶层框与孤立 Bob-Smith 端接框），对称补齐 4 颗 1.5kV 变压器双层中带（移除 2 颗中带误打纯缝合孔）、3 颗 2kV 跨接阻容与 5 颗屏蔽孔禁铺，两轮补齐 110 颗安全缝合地孔 100% 双面有效落铜，TOP/BOT 实有铜分别净增 +247.6/+273.4 mm²，原生 DRC 0 错误且 verify-frozen 全绿"
+    },
+    {
+      "id": "PC-19",
+      "area": "pcb",
+      "symptom": "原理图跨封装统一替换板边接口（如将卧贴 SMD 母座换为直插侧插 TH 同款以归并 BOM、统一开孔并提升插拔强度）并同步进 PCB 重排重布时，易发生三类问题：(1) 离线预检按外接轴对齐矩形 BBox 筛障碍会把远处 45° 长斜线误报为冲突，或未分同层 SMD/多层 TH 焊盘及大通孔固定脚真实半径导致擦边；(2) 接续既有主干线段末端直接 45° 折回出线时极易在衔接点隐蔽形成 45° 锐角（原生 DRC 不拦截）；(3) 多轮编辑期间用户切换页签时，写脚本若未先切回目标文档 UUID 易中断或误写他板",
+      "countermeasure": "(1) 原理图跨封装换件优先经 lib_Device.search(..., projectId) 复用工程库已验证同款器件，按引脚相对偏移与 mirror/rotation 算准锚点后执行 remove(withWires:false)+add 原位对齐全部信号与外壳脚，等 waitForPersistReady 回读引脚坐标并跑三参 ERC 确认零悬空再 importChanges(undefined, true)；(2) 同侧多接口按插头胶壳包络、面板筋条与相邻高度统筹间距（如双竖口 USB-A 边到边预留 >=3.0-3.5mm、邻接排母/网口预留 >=2.2-2.5mm，X 向板边伸出量齐平），直插多脚优先按顶/底层自然分面进线消除多余换层过孔；(3) 写脚本开头核验文档 UUID，不符时先 openDocument(uuid)+waitForDocumentReady 激活并二次核对；新线段先按点到线段真实距离分同层 SMD 与多层 TH 焊盘验算全净距，落线重铺后必跑 drc_check + check-routing --only-nets（清零新增 45° 锐角与残线）+ verify-frozen 四重闭环",
+      "evidence": "2026-12-24 EDA 4.1.128 板边双 USB 统一侧插改造实测：原理图原位替换 SMD 卧贴母座为工程库同款 TH 侧插母座实现 5 脚零偏移与 0 悬空 ERC，PCB 统筹间距至邻排母 2.50mm/口间 3.48mm/邻网口 2.36mm；离线同层真实几何验算拦截 4 处擦边，check-routing 捕获并修复 1 处主干衔接点 45° 锐角，最终原生 DRC 0 错误且 verify-frozen 445/445 器件与 4841/4841 走线全绿"
+    },
+    {
+      "id": "SC-21",
+      "area": "cli",
+      "symptom": "大工程多页原理图（10+ 页、400+ 器件）逐页 openDocument 切签遍历耗时长（20-30s/页）极易超时；getProjectFile() 在大图库工程超 8MB 触发 RESULT_TOO_LARGE；此外多板工程直接取 dmt_Schematic.getAllSchematicPagesInfo()[0] 可能误切至同工程另一块子板的单页原理图，导致 ERC 归零与 BOM 统计张冠李戴",
+      "countermeasure": "全原理图批量审计（悬空 _NETLABEL_/NETFLAG 精确区分零长直贴引脚、全板 BOM 归并统计）优先显式切回目标主原理图已知页面 UUID 并核验 docInfo 与导出包字节数/总器件数，再调用 eda.sys_FileManager.getSchematicFile() 一次性导出含全部页 .epru 源码与 DEVICE/SYMBOL/FOOTPRINT 定义的完整包（约 2-3MB，15-30s）离线全量解析（解析 .epru 时 LINE 按 lineGroup 归属 WIRE、器件属性先继承 DEVICE 再由 SCH_PAGE ATTR 覆盖、Y 轴相对 API 取负）",
+      "evidence": "2026-12-24 EDA 4.1.128 12 页 441 器件多板工程实测：getProjectFile() 超 8MB 失败，getAllSchematicPagesInfo()[0] 误命中 38 器件子板（307KB）；显式打开目标主原理图页后用 getSchematicFile() 20s 导出 2.35MB 完整 12 页源码包，一次离线精准检出并清零 19 处悬空网络标识/标签（保留 84 处合法直贴引脚零误删）并完成全板 BOM 核算"
+    },
+    {
+      "id": "SC-22",
+      "area": "schematic",
+      "symptom": "对已布线量产板执行批量原理图换料或跨封装 BOM 归一化时存在四类陷阱：(1) 新旧符号外框差 >5% 被 sch_SourcePrimitiveComponent.replace 拒报 REPLACE_REJECTED，改走 Source remove(withWires:false)+add 会分配全新 Unique ID，同步 PCB 时原器件被删旧建新丢失位置与布线；(2) 用 sch_SourcePrimitiveWire.add 给短脚补短线触发 SC-03 假连通与 SHOWDANDLING；(3) 刚写完 Source 即直接切页调画布 modify 易报 Cannot destructure property 'cmdKey' of 'i'；(4) SCH_SourcePin.getGeometry 传 componentPrimitiveId 报错，且跨库换件后残留旧实例属性覆写（如英文 Basic Part vs 器件库基础库）会触发非电气 ATTRMATCHCODE 警告",
+      "countermeasure": "Source remove(withWires:false)+add 精准对齐引脚（极性器件逐脚核 K/A 或 +/-）后，按页 openDocument → 显式等待 eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 30000 }) → 调用画布 sch_PrimitiveComponent.modify(newId, { uniqueId: oldUid }) 100% 还原原 Unique ID（确保 PCB 映射不断、原位更新封装），并用画布 sch_PrimitiveWire.create(seg)（不传 net）自动吸附合网补短线；调 SCH_SourcePin.getGeometry 参数名传 primitiveId；批量替换后独立跑三参 ERC 核查并归正微离格（NETOBJECTONGRID）",
+      "evidence": "2026-12-24 EDA 4.1.128 实测：两轮共 68 颗器件 BOM 归一化（含 35 颗 0 改焊盘与 33 颗跨封装 C1-C7），对全部走 remove+add 的器件 100% 还原原 Unique ID 并改由画布吸附补线、归正 1 颗 0.011 单位微离格电感，原理图 0 Error/0 悬空/0 离格，同步 PCB 后 447/447 器件映射零断裂"
+    },
+    {
+      "id": "SC-23",
+      "area": "schematic",
+      "symptom": "在原理图批量为未用空脚（如定制多脚 BGA 空球或标准化器件新增空脚）打非连接（NC）标记以消除 CHECKFLOATPIN 警告时，调用画布引脚对象的 pin.setState_NoConnected(true) 不报错但不会真正持久化生效",
+      "countermeasure": "先通过画布 eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(compId) 读取目标空引脚的真实 pinId，再逐一调用 eda.sch_SourcePin.setNoConnect({ projectId, schematicName, pageName, primitiveId: compId, pinId, noConnect: true }) 落盘，随后等 waitForAllDocsConsistent 并在独立 eval 中复跑三参 ERC 验证清零",
+      "evidence": "2026-12-24 EDA 4.1.128 实测：对恢复后的 136 焊盘 BGA（107 个空球）与标准化蜂鸣器（2 个空脚）改用 sch_SourcePin.setNoConnect 全部 109/109 落盘生效，CHECKFLOATPIN 警告瞬间归零"
+    },
+    {
+      "id": "PC-20",
+      "area": "pcb",
+      "symptom": "已有 2 层量产板叠加“用户器件标准化 + 多批次 BOM 跨封装归一化”同步 PCB 时易发生两类高危冲突：(1) 将 2 层板定制缩减焊盘的密脚 BGA（省略内部 NC 球以给顶层出线留通道）盲目标准化为全焊盘标准封装，新增的 NC 焊盘会 100% 撞死顶层既有关键走线；(2) 把 0 改焊盘、标准化器件、跨封装大件混作一次整板导入，出错难定位，且未按同步后实测新焊盘尺寸（如 D5→D6.3 电解焊盘宽达 137.8×47.2 mil）精算避让会导致多轮反复碰撞",
+      "countermeasure": "(1) 器件标准化与封装变更同步 PCB 前，先将新焊盘阵列离线叠加当前 board.json 铜层做碰撞仿真；若 2 层板定制 BGA 新增 NC 球大面积撞穿既有布线，立即向用户回报并保留原定制封装（必要时经 setDocumentSource 精准还原单页器件并补回位号/Unique ID/NC 标记）；(2) BOM 归一化严格按“0 改焊盘批次 → 器件标准化单项 → 跨封装批次”三段独立同步，每段以 save + 原生严格 DRC 0 错误 + snapshot-board 基线收口；跨封装局部冲突区先回读周边实测焊盘/过孔真实外径与底层空带坐标，一次精算位姿与 45° 走线（同时清理旧短残线）并核验非目标器件 0 移位",
+      "evidence": "2026-12-24 EDA 4.1.128 447 器件双层主板实测：离线仿真拦截 0.5mm FBGA-153 标准化新增 17 个 NC 球 17/17 撞死顶层走线，经确认保留原 136 焊盘 BGA 并单独同步标准 4 焊盘蜂鸣器达成 0 DRC；随后三段式完成 68 颗器件归一化（BOM 113→103 SKU、扩展库 66→59 省 ¥140/单），跨封装 33 颗仅微调 5 颗、原地旋 1 颗与修 4 处局部走线即达成双层重铺后原生严格 DRC 0 错误且 412 颗非目标器件 0 移位"
     }
   ]
 }

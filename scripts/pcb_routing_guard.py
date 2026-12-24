@@ -9,6 +9,7 @@
   snapshot-board     一次 CLI 调用拉取全板统一快照（孔/器件+BBox/焊盘/走线/过孔/圆弧/铺铜/Fill/NO_FILLS），供全部守卫与 pcb_teardrop 离线复用
   render-svg         纯标准库离线分层 SVG 预览渲染（从 board_snapshot.json 输出可目视检查的矢量图，补齐 BR-06 拦截后的读图链路）
   verify-holes       比对当前 PCB 与基线快照，断言受保护机械孔数量、坐标、孔径与锁定状态一致
+  verify-frozen      旧板增量改版冻结区守卫：比对改版前/后全板快照，断言未涉及改动网络的既有器件位置、走线与过孔 100% 未被误改或误删（PC-12）
   check-overlaps     零配置全板器件全包络重叠与板框越界硬守卫（硬拦同层器件/焊盘叠压与出板框，告警过紧净距与近板边，PC-08）
   check-placement    布局前/后校验：自动运行全板器件防重叠/板框硬守卫，并按可选 rules 校验块级距离约束（near <= max_mm / apart >= min_mm）
   check-routing      扫描铜层走线/过孔/铺铜，硬拦截锐角(<80°)、90° L 形直角、任意角度斜线与悬空死端残线，并告警超长 45° 跨区斜线、换层缺回流地孔、双层板底层割地、单网过多过孔、盘中孔、贴片焊盘拐角斜出/偏心出线及泪滴缺失
@@ -244,7 +245,9 @@ if (eda.pcb_PrimitivePour && typeof eda.pcb_PrimitivePour.getAll === 'function')
       if (layer !== 1 && layer !== 2 && !(layer >= 15 && layer <= 44)) continue;
       const net = String((typeof pr.getState_Net === 'function' ? pr.getState_Net() : pr.net) || '');
       const id = String(typeof pr.getState_PrimitiveId === 'function' ? pr.getState_PrimitiveId() : (pr.primitiveId || ('POUR_' + pours.length)));
-      if (net) pours.push({ id, net, layer: Number(layer) });
+      const cp = (typeof pr.getState_ComplexPolygon === 'function' ? pr.getState_ComplexPolygon() : pr.complexPolygon);
+      const outline = (cp && typeof cp.getSource === 'function') ? cp.getSource() : (Array.isArray(cp) ? cp : null);
+      if (net) pours.push({ id, net, layer: Number(layer), outline });
     }
   } catch (e) {}
 }
@@ -417,7 +420,7 @@ for (const p of rawPads) {
   if (x !== null && y !== null) {
     const isTh = (hDia > 0) || (layer === 12);
     pad_centers.push({ net, x, y, layer, is_th: isTh, width_mil: pw, height_mil: ph, rotation: rot });
-    pads_td.push({ id, net, layer: layer || 1, x, y, w: pw || 0, h: ph || 0, rotation: rot, shape, hole: hDia, is_th: isTh });
+    pads_td.push({ id, net, pad_number: rd(p,'getState_PadNumber','padNumber',null), plated: rd(p,'getState_Metallization','metallization',null), hole_shape: hole, layer: layer || 1, x, y, w: pw || 0, h: ph || 0, rotation: rot, shape, hole: hDia, is_th: isTh });
   }
 }
 
@@ -498,7 +501,9 @@ if (eda.pcb_PrimitivePour && typeof eda.pcb_PrimitivePour.getAll === 'function')
       if (layer !== 1 && layer !== 2 && !(layer >= 15 && layer <= 44)) continue;
       const net = String(rd(pr, 'getState_Net', 'net', '') || '');
       const id = String(rd(pr, 'getState_PrimitiveId', 'primitiveId', '') || ('POUR_' + pours.length));
-      if (net) pours.push({ id, net, layer: Number(layer) });
+      const cp = (typeof pr.getState_ComplexPolygon === 'function' ? pr.getState_ComplexPolygon() : pr.complexPolygon);
+      const outline = (cp && typeof cp.getSource === 'function') ? cp.getSource() : (Array.isArray(cp) ? cp : null);
+      if (net) pours.push({ id, net, layer: Number(layer), outline });
     }
   } catch (e) {}
 }
@@ -521,22 +526,26 @@ if (eda.pcb_PrimitiveFill && typeof eda.pcb_PrimitiveFill.getAll === 'function')
 }
 
 const regions = [];
+const prohibit_regions = [];
 if (eda.pcb_PrimitiveRegion && typeof eda.pcb_PrimitiveRegion.getAll === 'function') {
   try {
     const rawRegs = (await eda.pcb_PrimitiveRegion.getAll()) || [];
     for (const rg of rawRegs) {
       const rtRaw = rd(rg, 'getState_RuleType', 'ruleType', []);
       const rt = Array.isArray(rtRaw) ? rtRaw : [];
-      if (!rt.includes(6)) continue;
       const cp = rd(rg, 'getState_ComplexPolygon', 'complexPolygon', null);
       const poly = cp && typeof cp.getSource === 'function' ? cp.getSource() : (Array.isArray(cp) ? cp : null);
-      if (Array.isArray(poly) && poly.length >= 4) {
-        regions.push({
-          id: String(rd(rg, 'getState_PrimitiveId', 'primitiveId', '') || ''),
-          layer: Number(rd(rg, 'getState_Layer', 'layer', 12) || 12),
-          ruleType: rt,
-          poly
-        });
+      if (!Array.isArray(poly) || poly.length < 4) continue;
+      const rec = {
+        id: String(rd(rg, 'getState_PrimitiveId', 'primitiveId', '') || ''),
+        layer: Number(rd(rg, 'getState_Layer', 'layer', 12) || 12),
+        ruleType: rt,
+        name: String(rd(rg, 'getState_Name', 'name', '') || ''),
+        poly
+      };
+      prohibit_regions.push(rec);
+      if (rt.includes(6)) {
+        regions.push({ id: rec.id, layer: rec.layer, ruleType: rec.ruleType, poly: rec.poly });
       }
     }
   } catch (e) {}
@@ -710,10 +719,90 @@ return {
   pours,
   fill_centers,
   regions,
+  prohibit_regions,
   silk_attrs,
   silk_strings
 };
 """
+
+
+def _region_bbox(poly):
+    """提取禁铺区多边形或 ['R', x, y, w, h, ...] 矩形的外接包围框 (x0, y0, x1, y1)。"""
+    if not isinstance(poly, list) or not poly:
+        return None
+    flat = poly[0] if isinstance(poly[0], list) else poly
+    if len(flat) >= 5 and flat[0] == "R" and all(isinstance(flat[k], (int, float)) for k in (1, 2, 3, 4)):
+        rx, ry, rw, rh = float(flat[1]), float(flat[2]), float(flat[3]), float(flat[4])
+        # EasyEDA 'R' 矩形 (x, y) 为左上角、高度向下为 rh
+        return (min(rx, rx + rw), min(ry, ry - rh), max(rx, rx + rw), max(ry, ry - rh))
+    xs, ys = [], []
+    i = 0
+    while i < len(flat):
+        if isinstance(flat[i], (int, float)) and i + 1 < len(flat) and isinstance(flat[i + 1], (int, float)):
+            xs.append(float(flat[i]))
+            ys.append(float(flat[i + 1]))
+            i += 2
+        else:
+            i += 1
+    if len(xs) < 3:
+        return None
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _is_main_gnd_net(net, pour_nets=None):
+    """区分板级主地与机壳/屏蔽/隔离地（如 GND_EARTH / CGND / CHASSIS_GND / ISO_GND）。"""
+    u = str(net or "").strip().upper()
+    if not u:
+        return False
+    if pour_nets:
+        return u in pour_nets
+    if any(tok in u for tok in ("EARTH", "CHASSIS", "SHIELD", "CGND", "ISO", "FG", "PE_")):
+        return False
+    return _is_gnd_net(u)
+
+
+def find_gnd_pads_in_prohibit_regions(board_data):
+    """离线检查是否存在归属主地 GND 的焊盘落入历史 PROHIBIT COPPER 禁铺区内（PC-17）。"""
+    regs = board_data.get("prohibit_regions") or board_data.get("regions") or []
+    pads = board_data.get("pads") or board_data.get("pad_centers") or []
+    pour_nets = {
+        str(pr.get("net") or "").strip().upper()
+        for pr in (board_data.get("pours") or [])
+        if isinstance(pr, dict) and str(pr.get("net") or "").strip()
+    } or None
+    reg_boxes = []
+    for rg in regs:
+        if not isinstance(rg, dict):
+            continue
+        bb = _region_bbox(rg.get("poly") or rg.get("path"))
+        if bb:
+            reg_boxes.append((rg.get("id") or "", int(rg.get("layer") or 12), bb))
+    hits = []
+    for p in pads:
+        if not isinstance(p, dict):
+            continue
+        net = str(p.get("net") or "").strip()
+        if not _is_main_gnd_net(net, pour_nets=pour_nets):
+            continue
+        px, py = p.get("x"), p.get("y")
+        if not isinstance(px, (int, float)) or not isinstance(py, (int, float)):
+            continue
+        ply = int(p.get("layer") or 12)
+        for rid, rly, (x0, y0, x1, y1) in reg_boxes:
+            if rly != 12 and ply != 12 and rly != ply:
+                continue
+            if x0 <= px <= x1 and y0 <= py <= y1:
+                hits.append({
+                    "code": "PCB.POUR.GND_PAD_IN_PROHIBIT_REGION",
+                    "pad_id": p.get("id") or "",
+                    "net": net,
+                    "layer": ply,
+                    "x": round(float(px), 2),
+                    "y": round(float(py), 2),
+                    "region_id": rid,
+                    "region_layer": rly,
+                })
+    return hits
 
 
 def load_placement_rules():
@@ -1864,21 +1953,101 @@ _DIFF_PAIR_PATTERNS = (
 
 
 _NON_DIFF_STEM_RE = re.compile(
-    r"^(?:LED|KEY|BTN|BUTTON|SW|BAT|VBAT|PWR|POWER|VCC|VDD|VIN|VOUT|GND|MOT|MOTOR|RELAY|BUZZ|BEEP|NTC|SPK|FAN|SOL|LAMP|HALL|IR)\d*$",
+    r"^(?:(?:.*[_-])?(?:LCD|BL|RGB|IR)?LED|KEY|BTN|BUTTON|SW|BAT|VBAT|PWR|POWER|VCC|VDD|VIN|VOUT|GND|MOT|MOTOR|RELAY|BUZZ|BEEP|NTC|SPK|FAN|SOL|LAMP|HALL|IR)\d*$",
     re.IGNORECASE,
 )
+
+
+def timing_window(paths, reference, windows_ps=None):
+    """Compare explicitly traced source-to-sink paths. No default tolerance or velocity."""
+    if not isinstance(paths, dict) or reference not in paths or len(paths) < 2:
+        raise ValueError("需提供参考路径和至少一条被比较的路径")
+    windows_ps = {} if windows_ps is None else windows_ps
+    if not isinstance(windows_ps, dict) or set(windows_ps) - (set(paths) - {reference}):
+        raise ValueError("时延窗口必须对应被比较路径")
+    def number(x):
+        if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+            raise ValueError("时序参数必须为有限数值")
+        return x
+    delay = {}
+    for name, item in paths.items():
+        if not isinstance(item, dict) or not item.get("segments"):
+            raise ValueError(f"{name} 缺少路径")
+        # None indicates unknown package/via delay. Use an explicit zero for a PCB-only budget.
+        d = item.get("other_ps")
+        if d is not None:
+            d = number(d)
+        for part in item["segments"]:
+            if not isinstance(part, dict):
+                raise ValueError("路径段必须为对象")
+            length = number(part.get("mm"))
+            if length < 0:
+                raise ValueError("路径长度不能为负")
+            speed = part.get("ps_per_mm")
+            if speed is None:
+                d = None
+            elif number(speed) <= 0:
+                raise ValueError("单位长度传播时延必须为正")
+            elif d is not None:
+                d += length * speed
+        delay[name] = d
+    out = {}
+    for name, value in delay.items():
+        if name == reference:
+            continue
+        skew = None if value is None or delay[reference] is None else value - delay[reference]
+        status = "UNKNOWN"
+        if name in windows_ps:
+            win = windows_ps[name]
+            if not isinstance(win, (list, tuple)) or len(win) != 2 or number(win[0]) > number(win[1]):
+                raise ValueError("窗口需按有符号下限、上限排列")
+            if skew is not None:
+                status = "IN_WINDOW" if win[0] <= skew <= win[1] else "OUT_OF_WINDOW"
+        out[name] = {"skew_ps": skew, "status": status}
+    return {"reference": reference, "delay_ps": delay, "comparisons": out}
+
+
+def _numbered_pair(name):
+    """Candidate naming only. Preserve channel IDs and suffixes."""
+    for rx, repl in (
+        (r"^(.*?)(DP)([_-]?\d+|[_-]P\d+)_?$", "DM"),
+        (r"^(.*?(?:RS[-_]?485|485)[_-]?)(A)(\d*)$", "B"),
+        (r"^(.*?CAN[_-]?)(H)(\d*)$", "L"),
+        (r"^(.*?(?:TX|RX|CLK|CK|DQS)\d*_?)(P)(_+)$", "N"),
+    ):
+        hit = re.fullmatch(rx, name, re.IGNORECASE)
+        if hit:
+            return name[:hit.start(2)] + repl + name[hit.end(2):]
+    return None
+
+
+
 
 
 def _auto_detect_diff_pairs(net_names):
     """按常见工程命名自动配对差分网（*_P/*_N, *+/*-, DP/DM, 485A/485B, CANH/CANL）。"""
     net_set = {str(n).strip() for n in net_names if str(n).strip()}
     upper_map = {n.upper(): n for n in net_set}
+    alias = defaultdict(list)
+    for name in net_set:
+        for part in name.upper().split("/"):
+            if re.fullmatch(r"(?:.*_)?(?:MIPI|DSI|CSI|LVDS)[A-Z0-9_]*(?:CK|CLK|D[0-9]+|DATA[0-9]+)_?[PN]", part):
+                alias[part].append(name)
     pairs = []
     used = set()
     for net in sorted(net_set):
         if net in used:
             continue
         nu = net.upper()
+        if nu.endswith("+") and _NON_DIFF_STEM_RE.fullmatch(nu[:-1].strip("_-")):
+            continue
+        # 只给出候选，不以名称替代端点、工作模式或时序预算。
+        cand = _numbered_pair(nu)
+        if cand and cand in upper_map and upper_map[cand] not in used:
+            mate = upper_map[cand]
+            pairs.append({"name": f"{net}/{mate}", "net_p": net, "net_n": mate})
+            used.update((net, mate))
+            continue
         # 特殊前缀精确配对
         if nu in ("485A", "RS485A", "RS485_A"):
             cand_u = nu[:-1] + "B"
@@ -1917,6 +2086,14 @@ def _auto_detect_diff_pairs(net_names):
                     break
             if net in used:
                 break
+    # 复用功能别名可带不同 GPIO 前缀，重复别名不得擅自配对。
+    for name in sorted(alias):
+        if not name.endswith("P"):
+            continue
+        pos, neg = alias[name], alias.get(name[:-1]+"N", [])
+        if len(pos)==len(neg)==1 and pos[0]!=neg[0] and not used.intersection((pos[0],neg[0])):
+            pairs.append({"name": pos[0]+"/"+neg[0], "net_p": pos[0], "net_n": neg[0]})
+            used.update((pos[0],neg[0]))
     return pairs
 
 
@@ -3045,6 +3222,161 @@ def _write_json(path_str, payload, overwrite=False):
     p.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def verify_frozen_board(
+    baseline_snap,
+    current_snap,
+    mutable_nets=None,
+    mutable_comps=None,
+    pos_tol_mil=None,
+    allow_low_speed_adjust=False,
+    high_speed_patterns=None,
+):
+    """旧板增量改版冻结守卫（PC-12/PC-16）：校验未在 mutable 列表中的既有器件/走线/过孔 100% 未被误删或移位；
+    启用 allow_low_speed_adjust=True 时，高速冻结网络仍强制 BLOCK，普通低速网络微调降级为 WARN 并列明清册。"""
+    rcfg = load_routing_rules()
+    if pos_tol_mil is None:
+        pos_tol_mil = float(rcfg.get("frozen_pos_tol_mil") or 2)
+    hs_pats = high_speed_patterns if high_speed_patterns is not None else (rcfg.get("high_speed_net_patterns") or [])
+    hs_re = re.compile("(" + "|".join(str(p) for p in hs_pats if str(p)) + ")", re.IGNORECASE) if hs_pats else None
+
+    def _is_high_speed_net(net_name):
+        if not net_name or not hs_re:
+            return False
+        return bool(hs_re.search(str(net_name)))
+
+    mut_nets = {str(x).strip() for x in (mutable_nets or []) if str(x).strip()}
+    mut_comps = {str(x).strip() for x in (mutable_comps or []) if str(x).strip()}
+
+    issues = []
+    warnings = []
+    # 1. 冻结器件坐标核验
+    base_comps = {c.get("ref"): c for c in (baseline_snap.get("components") or []) if c.get("ref")}
+    cur_comps = {c.get("ref"): c for c in (current_snap.get("components") or []) if c.get("ref")}
+    frozen_comp_total = 0
+    frozen_comp_ok = 0
+    for ref, bc_item in base_comps.items():
+        if ref in mut_comps:
+            continue
+        frozen_comp_total += 1
+        cc_item = cur_comps.get(ref)
+        if not cc_item:
+            issues.append({"code": "PCB.FROZEN.COMP_DELETED", "ref": ref, "detail": f"冻结器件 {ref} 被误删"})
+            continue
+        dx = abs(float(bc_item.get("x") or 0) - float(cc_item.get("x") or 0))
+        dy = abs(float(bc_item.get("y") or 0) - float(cc_item.get("y") or 0))
+        if dx > pos_tol_mil or dy > pos_tol_mil or bc_item.get("layer") != cc_item.get("layer"):
+            issues.append({
+                "code": "PCB.FROZEN.COMP_MOVED",
+                "ref": ref,
+                "detail": f"冻结器件 {ref} 发生移位/换层（Δx={round(dx/MIL_PER_MM,3)}mm, Δy={round(dy/MIL_PER_MM,3)}mm）",
+            })
+        else:
+            frozen_comp_ok += 1
+
+    # 2. 冻结网络走线核验（支持 ID 精确匹配 + 同层同网同宽共线覆盖兼容 EDA 自动合并）
+    def _pt_seg_d(px, py, x1, y1, x2, y2):
+        dx, dy = x2 - x1, y2 - y1
+        l2 = dx * dx + dy * dy
+        if l2 < 1e-6:
+            return math.hypot(px - x1, py - y1)
+        t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / l2))
+        return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+
+    cur_lines_by_key = defaultdict(list)
+    cur_line_ids = set()
+    for l in (current_snap.get("lines") or current_snap.get("tracks") or []):
+        lid = l.get("id")
+        if lid:
+            cur_line_ids.add(lid)
+        cur_lines_by_key[(l.get("net") or "", l.get("layer"))].append(l)
+
+    frozen_line_total = 0
+    frozen_line_ok = 0
+    for l in (baseline_snap.get("lines") or baseline_snap.get("tracks") or []):
+        net = str(l.get("net") or "")
+        if not net or net in mut_nets:
+            continue
+        frozen_line_total += 1
+        lid = l.get("id")
+        if lid and lid in cur_line_ids:
+            frozen_line_ok += 1
+            continue
+        # 兼容同网同层同宽共线合并：验证原线段两端及中点均落在当前同层同网某线段上
+        x1, y1, x2, y2 = float(l["x1"]), float(l["y1"]), float(l["x2"]), float(l["y2"])
+        mx, my = (x1 + x2) / 2, (y1 + y2) / 2
+        cands = cur_lines_by_key.get((net, l.get("layer")), [])
+        covered = any(
+            _pt_seg_d(x1, y1, float(cl["x1"]), float(cl["y1"]), float(cl["x2"]), float(cl["y2"])) <= pos_tol_mil
+            and _pt_seg_d(x2, y2, float(cl["x1"]), float(cl["y1"]), float(cl["x2"]), float(cl["y2"])) <= pos_tol_mil
+            and _pt_seg_d(mx, my, float(cl["x1"]), float(cl["y1"]), float(cl["x2"]), float(cl["y2"])) <= pos_tol_mil
+            for cl in cands
+        )
+        if covered:
+            frozen_line_ok += 1
+        else:
+            is_hs = _is_high_speed_net(net)
+            if allow_low_speed_adjust and not is_hs:
+                warnings.append({
+                    "code": "PCB.FROZEN.LOW_SPEED_ADJUSTED",
+                    "net": net,
+                    "layer": l.get("layer"),
+                    "id": lid,
+                    "detail": f"低速网络 {net} 层 {l.get('layer')} 老线 {lid} 已微调让路（高速线未受影响）",
+                })
+            else:
+                issues.append({
+                    "code": "PCB.FROZEN.HIGH_SPEED_MODIFIED" if (allow_low_speed_adjust and is_hs) else "PCB.FROZEN.LINE_MODIFIED",
+                    "net": net,
+                    "layer": l.get("layer"),
+                    "id": lid,
+                    "detail": f"{'高速' if is_hs else ''}冻结网络 {net} 层 {l.get('layer')} 既定走线 {lid} 缺失或被篡改",
+                })
+
+    # 3. 冻结网络过孔核验
+    cur_vias_by_net = defaultdict(list)
+    for v in (current_snap.get("vias") or []):
+        cur_vias_by_net[str(v.get("net") or "")].append(v)
+    frozen_via_total = 0
+    frozen_via_ok = 0
+    for v in (baseline_snap.get("vias") or []):
+        net = str(v.get("net") or "")
+        if not net or net in mut_nets:
+            continue
+        frozen_via_total += 1
+        vx, vy = float(v["x"]), float(v["y"])
+        matched = any(math.hypot(float(cv["x"]) - vx, float(cv["y"]) - vy) <= pos_tol_mil for cv in cur_vias_by_net.get(net, []))
+        if matched:
+            frozen_via_ok += 1
+        else:
+            is_hs = _is_high_speed_net(net)
+            if allow_low_speed_adjust and not is_hs:
+                warnings.append({
+                    "code": "PCB.FROZEN.LOW_SPEED_ADJUSTED",
+                    "net": net,
+                    "id": v.get("id"),
+                    "detail": f"低速网络 {net} 老过孔 {v.get('id')} ({round(vx/MIL_PER_MM,2)},{round(vy/MIL_PER_MM,2)})mm 已微调",
+                })
+            else:
+                issues.append({
+                    "code": "PCB.FROZEN.HIGH_SPEED_MODIFIED" if (allow_low_speed_adjust and is_hs) else "PCB.FROZEN.VIA_DELETED",
+                    "net": net,
+                    "id": v.get("id"),
+                    "detail": f"{'高速' if is_hs else ''}冻结网络 {net} 既定过孔 {v.get('id')} ({round(vx/MIL_PER_MM,2)},{round(vy/MIL_PER_MM,2)})mm 缺失或移位",
+                })
+
+    overall = "BLOCK" if issues else ("PASS_WITH_WARN" if warnings else "PASS")
+    return {
+        "overall": overall,
+        "frozen_comps": {"ok": frozen_comp_ok, "total": frozen_comp_total},
+        "frozen_lines": {"ok": frozen_line_ok, "total": frozen_line_total},
+        "frozen_vias": {"ok": frozen_via_ok, "total": frozen_via_total},
+        "issue_count": len(issues),
+        "warning_count": len(warnings),
+        "issues": issues,
+        "warnings": warnings,
+    }
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="PCB 机械孔白名单对账与稳定性/效率全维度布线守卫（离线/内置 CLI 只读）")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -3069,6 +3401,15 @@ def main(argv=None):
     vp.add_argument("--current", help="离线当前孔位 JSON（不传则经内置 CLI 读取当前 PCB）")
     vp.add_argument("--json-out", help="完整核对报告输出路径")
     vp.add_argument("--overwrite", action="store_true", help="允许覆盖已有报告文件")
+
+    vf = sub.add_parser("verify-frozen", help="旧板增量改版冻结守卫：断言未变动网络的既有器件/走线/过孔 100% 未被误改（PC-12）")
+    vf.add_argument("--baseline", required=True, help="改版前 snapshot-board 生成的原板基线 JSON")
+    vf.add_argument("--current", required=True, help="改版后 snapshot-board 生成的当前快照 JSON")
+    vf.add_argument("--mutable-nets", help="允许变动的网络列表（逗号分隔字符串，或 JSON 数组文件路径）")
+    vf.add_argument("--mutable-comps", help="允许增删/移位的器件位号列表（逗号分隔字符串，或 JSON 数组文件路径）")
+    vf.add_argument("--allow-low-speed-adjust", action="store_true", help="高速冻结老线仍硬拦 BLOCK，普通低速老线局部微调降级为 WARN 并列明清册（PC-16）")
+    vf.add_argument("--json-out", help="完整核对报告输出路径")
+    vf.add_argument("--overwrite", action="store_true", help="允许覆盖已有报告文件")
 
     cp = sub.add_parser("check-routing", help="检查布线稳定性与效率：硬拦锐角/90°直角/任意角度斜线/悬空残线，告警超长45°跨区斜线/缺回流地孔/双层割地/过多过孔；支持 --only-nets / --baseline 增量复核与工程豁免")
     cp.add_argument("--input", help="离线走线或 board_snapshot JSON（不传则经内置 CLI 读取当前 PCB）")
@@ -3148,6 +3489,37 @@ def main(argv=None):
             out_p.write_text(svg_txt, encoding="utf-8")
             print(f"PASS  离线分层 SVG 预览已生成 → {a.out}")
             return 0
+        if a.cmd == "verify-frozen":
+            def _load_list_arg(val):
+                if not val:
+                    return []
+                p = Path(val)
+                if p.exists() and p.is_file():
+                    data = json.loads(p.read_text(encoding="utf-8-sig"))
+                    return list(data) if isinstance(data, (list, set)) else list(data.keys())
+                return [x.strip() for x in str(val).split(",") if x.strip()]
+            base_b = json.loads(Path(a.baseline).read_text(encoding="utf-8-sig"))
+            cur_b = json.loads(Path(a.current).read_text(encoding="utf-8-sig"))
+            rep = verify_frozen_board(
+                base_b,
+                cur_b,
+                mutable_nets=_load_list_arg(a.mutable_nets),
+                mutable_comps=_load_list_arg(a.mutable_comps),
+                allow_low_speed_adjust=bool(getattr(a, "allow_low_speed_adjust", False)),
+            )
+            if a.json_out:
+                _write_json(a.json_out, rep, overwrite=a.overwrite)
+            fc, fl, fv = rep["frozen_comps"], rep["frozen_lines"], rep["frozen_vias"]
+            if rep["overall"] in ("PASS", "PASS_WITH_WARN"):
+                wnote = f"，低速老线受控微调 {rep['warning_count']} 处" if rep.get("warning_count") else ""
+                print(f"{rep['overall']}  冻结核心区完好未误改（冻结器件 {fc['ok']}/{fc['total']} / 冻结走线 {fl['ok']}/{fl['total']} / 冻结过孔 {fv['ok']}/{fv['total']}{wnote}）")
+                for w in (rep.get("warnings") or [])[:15]:
+                    print(f"  - [WARN][{w['code']}] {w['detail']}")
+                return 0
+            print(f"BLOCK 冻结区检出 {rep['issue_count']} 处违例（器件 {fc['ok']}/{fc['total']} / 走线 {fl['ok']}/{fl['total']} / 过孔 {fv['ok']}/{fv['total']}）")
+            for it in rep["issues"][:25]:
+                print(f"  - [{it['code']}] {it['detail']}")
+            return 1
         if a.cmd == "verify-holes":
             base = json.loads(Path(a.baseline).read_text(encoding="utf-8"))
             cur = json.loads(Path(a.current).read_text(encoding="utf-8")) if a.current else _fetch_live(LIVE_SNAPSHOT_JS)

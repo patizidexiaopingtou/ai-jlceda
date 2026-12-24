@@ -36,7 +36,7 @@ def _utf8():
 
 
 def load_json(p):
-    return json.loads(Path(p).read_text(encoding="utf-8"))
+    return json.loads(Path(p).read_text(encoding="utf-8-sig"))
 
 
 # ───────────────────────── 规范库自检 ─────────────────────────

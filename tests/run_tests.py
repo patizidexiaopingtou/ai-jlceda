@@ -4028,6 +4028,342 @@ def test_v046_senior_hw_sop_and_hard_guards():
            f"pc_keys={sorted(k for k in by_id if k.startswith('PC-'))}")
 
 
+def test_v047_sch_pcb_sync_guard():
+    import sch_pcb_sync_guard as spg
+
+    def mk_nl(comps):
+        return json.dumps({"version": "2.0.0", "components": comps}, ensure_ascii=False)
+
+    base_comps = {
+        "u1": {
+            "props": {
+                "Designator": "R1", "Unique ID": "u1", "FootprintName": "R0603",
+                "Device": "dev1", "Value": "10kΩ", "Manufacturer Part": "0603WAF1002T5E",
+                "Supplier Part": "C25804", "Add into BOM": "yes",
+            },
+            "pinInfoMap": {"1": {"net": "3V3", "name": "1"}, "2": {"net": "$1N10", "name": "2"}},
+        },
+        "u2": {
+            "props": {
+                "Designator": "C1", "Unique ID": "u2", "FootprintName": "C0603",
+                "Device": "dev2", "Value": "100nF", "Manufacturer Part": "CC0603KRX7R9BB104",
+                "Supplier Part": "C14663", "Add into BOM": "yes",
+            },
+            "pinInfoMap": {"1": {"net": "$1N10", "name": "1"}, "2": {"net": "GND", "name": "2"}},
+        },
+    }
+    other_board_nl = mk_nl({
+        "x1": {
+            "props": {"Designator": "U99", "Unique ID": "x1", "FootprintName": "QFN-16"},
+            "pinInfoMap": {"1": {"net": "GND", "name": "1"}},
+        }
+    })
+    base_rec = {
+        "board": "DemoBoard", "pcbName": "PCB1",
+        "schNetlist": mk_nl(base_comps),
+        "pcbNetlist": [other_board_nl, mk_nl(base_comps)],  # 验证 SC-16 多板数组精准匹配
+        "pcbComponents": [{"designator": "R1"}, {"designator": "C1"}],
+        "schErc": [],
+        "pcbNetUsage": {"pad": {"3V3": 1, "$1N10": 2, "GND": 1}, "line": {"$1N10": 2}, "via": {}, "pour": {"GND": 1}, "fill": {}},
+        "pcbDrcCats": [],
+    }
+
+    # V47A: 完全同步 + SC-16 多板网表数组精准匹配 -> PASS / SYNC_OK
+    r_ok = spg.evaluate_board_sync(base_rec)
+    record("V47A", "sch_pcb_sync_guard 多板网表数组精准匹配且全绿 PASS(SYNC_OK)",
+           r_ok["status"] == "PASS" and r_ok["recommended_action"] == "SYNC_OK" and not r_ok["blocks"],
+           f"status={r_ok['status']} action={r_ok['recommended_action']} blocks={r_ok['blocks']}")
+
+    # V47B: 原理图悬空 ERC（防反向毁板导入 SC-17）-> BLOCK / DO_NOT_IMPORT_TO_PCB
+    import copy
+    rec_float = copy.deepcopy(base_rec)
+    sch_f = json.loads(rec_float["schNetlist"])
+    sch_f["components"]["u1"]["pinInfoMap"]["2"]["net"] = ""
+    rec_float["schNetlist"] = json.dumps(sch_f)
+    rec_float["schErc"] = [{"type": "warn", "rule": "CHECKFLOATPIN", "primitives": [{"designator": "R1", "name": "2"}]}]
+    r_float = spg.evaluate_board_sync(rec_float)
+    record("V47B", "原理图存在悬空引脚 ERC 时强制阻断为 DO_NOT_IMPORT_TO_PCB(防毁板导入)",
+           r_float["status"] == "BLOCK" and r_float["recommended_action"] == "DO_NOT_IMPORT_TO_PCB"
+           and any(b["code"] == "SYNC.SCH_FLOATING_ERC" for b in r_float["blocks"]),
+           f"action={r_float['recommended_action']} codes={[b['code'] for b in r_float['blocks']]}")
+
+    # V47C: 仅改 Value/MPN/C 编号/BOM（原生 DRC 常不报 Netlist Error）-> BLOCK / IMPORT_CHANGES_REQUIRED
+    rec_bom = copy.deepcopy(base_rec)
+    sch_b = json.loads(rec_bom["schNetlist"])
+    sch_b["components"]["u1"]["props"]["Value"] = "4.7kΩ"
+    sch_b["components"]["u1"]["props"]["Supplier Part"] = "C23162"
+    rec_bom["schNetlist"] = json.dumps(sch_b)
+    r_bom = spg.evaluate_board_sync(rec_bom)
+    codes_bom = {b["code"] for b in r_bom["blocks"]}
+    record("V47C", "原理图改 Value/C 编号但未导入 PCB 被捕获为 IMPORT_CHANGES_REQUIRED",
+           r_bom["status"] == "BLOCK" and r_bom["recommended_action"] == "IMPORT_CHANGES_REQUIRED"
+           and {"SYNC.VALUE_MISMATCH", "SYNC.SUPPLIER_PART_MISMATCH"} <= codes_bom,
+           f"action={r_bom['recommended_action']} codes={sorted(codes_bom)}")
+
+    # V47D: 仅 $1N 自动网名重编号（拓扑同构）-> BLOCK / SYNC_AUTO_NET_NAMES
+    rec_auto = copy.deepcopy(base_rec)
+    sch_a = json.loads(rec_auto["schNetlist"])
+    sch_a["components"]["u1"]["pinInfoMap"]["2"]["net"] = "$1N99"
+    sch_a["components"]["u2"]["pinInfoMap"]["1"]["net"] = "$1N99"
+    rec_auto["schNetlist"] = json.dumps(sch_a)
+    r_auto = spg.evaluate_board_sync(rec_auto)
+    record("V47D", "仅 $1N 自动网名重编号且拓扑一致识别为 SYNC_AUTO_NET_NAMES",
+           r_auto["status"] == "BLOCK" and r_auto["recommended_action"] == "SYNC_AUTO_NET_NAMES"
+           and any(b["code"] == "SYNC.AUTO_NET_RENUMBERED" for b in r_auto["blocks"]),
+           f"action={r_auto['recommended_action']} codes={[b['code'] for b in r_auto['blocks']]}")
+
+    # V47E: CLI --input 退出码与 --json-out 落盘验证
+    with tempfile.TemporaryDirectory() as td:
+        p_ok = Path(td) / "ok.json"
+        p_bad = Path(td) / "bad.json"
+        p_out = Path(td) / "rep.json"
+        p_ok.write_text(json.dumps(base_rec), encoding="utf-8")
+        p_bad.write_text(json.dumps(rec_float), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            c_ok = spg.main(["--input", str(p_ok), "--json-out", str(p_out)])
+            c_bad = spg.main(["--input", str(p_bad)])
+        saved = json.loads(p_out.read_text(encoding="utf-8")) if p_out.exists() else {}
+    record("V47E", "sch_pcb_sync_guard CLI 离线退出码(0/1)与 JSON 报告落盘正常",
+           c_ok == 0 and c_bad == 1 and (saved.get("reports") or [{}])[0].get("recommended_action") == "SYNC_OK",
+           f"codes={(c_ok, c_bad)}")
+
+    # V47F: known-pitfalls.json 含 SC-16 / SC-17，且 SKILL.md 与 universal-workflow.md 固化同步矩阵与红线
+    kp = json.loads((ROOT / "data" / "known-pitfalls.json").read_text(encoding="utf-8"))
+    by_id = {p["id"]: p for p in kp.get("pitfalls", [])}
+    sk_txt = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+    uw_txt = (ROOT / "references" / "universal-workflow.md").read_text(encoding="utf-8")
+    record("V47F", "known-pitfalls 含 SC-16/SC-17 且 SKILL.md/universal-workflow.md 固化同步矩阵与防毁板红线",
+           all(k in by_id and by_id[k].get("evidence") for k in ("SC-16", "SC-17"))
+           and "sch_pcb_sync_guard.py" in sk_txt and "DO_NOT_IMPORT_TO_PCB" in sk_txt
+           and "原理图变更 → 导入更新 PCB 强制触发矩阵" in uw_txt,
+           f"sc_keys={sorted(k for k in by_id if k.startswith('SC-'))}")
+
+
+def test_v048_incremental_rev_and_bom():
+    import copy
+    import pcb_routing_guard as prg
+    import sch_pcb_sync_guard as spg
+
+    # V48A: verify_frozen_board 完好通过（含同层同网共线合并兼容 + 变动网/变动件豁免）
+    base_snap = {
+        "components": [
+            {"ref": "U1", "layer": 1, "x": 1000, "y": 1000},
+            {"ref": "R_MUT", "layer": 1, "x": 2000, "y": 1000},
+        ],
+        "lines": [
+            {"id": "L1", "net": "CORE_CLK", "layer": 1, "w": 6, "x1": 1000, "y1": 1000, "x2": 1200, "y2": 1000},
+            {"id": "L2", "net": "CORE_CLK", "layer": 1, "w": 6, "x1": 1200, "y1": 1000, "x2": 1400, "y2": 1000},
+            {"id": "L_MUT", "net": "NEW_SIG", "layer": 1, "w": 6, "x1": 2000, "y1": 1000, "x2": 2200, "y2": 1000},
+        ],
+        "vias": [
+            {"id": "V1", "net": "CORE_CLK", "x": 1400, "y": 1000, "dia": 20},
+            {"id": "V_MUT", "net": "NEW_SIG", "x": 2200, "y": 1000, "dia": 20},
+        ],
+    }
+    cur_ok = {
+        "components": [
+            {"ref": "U1", "layer": 1, "x": 1000.5, "y": 1000.0},
+            {"ref": "R_MUT", "layer": 1, "x": 2500, "y": 1500},
+        ],
+        "lines": [
+            # L1+L2 被 EDA 共线合并为一条新 ID 线段，冻结守卫仍应判完好
+            {"id": "L_MERGED", "net": "CORE_CLK", "layer": 1, "w": 6, "x1": 1000, "y1": 1000, "x2": 1400, "y2": 1000},
+        ],
+        "vias": [
+            {"id": "V1_NEWID", "net": "CORE_CLK", "x": 1400.2, "y": 1000.0, "dia": 20},
+        ],
+    }
+    r_ok = prg.verify_frozen_board(base_snap, cur_ok, mutable_nets=["NEW_SIG"], mutable_comps=["R_MUT"])
+    record("V48A", "verify_frozen_board 冻结区全绿 PASS(兼容共线合并与变动豁免)",
+           r_ok["overall"] == "PASS" and r_ok["issue_count"] == 0
+           and r_ok["frozen_comps"] == {"ok": 1, "total": 1}
+           and r_ok["frozen_lines"] == {"ok": 2, "total": 2}
+           and r_ok["frozen_vias"] == {"ok": 1, "total": 1},
+           f"res={r_ok}")
+
+    # V48B: verify_frozen_board 硬拦冻结器件移位、冻结走线缺失、冻结过孔误删
+    cur_bad = copy.deepcopy(cur_ok)
+    cur_bad["components"][0]["x"] = 1050
+    cur_bad["lines"] = []
+    cur_bad["vias"] = []
+    r_bad = prg.verify_frozen_board(base_snap, cur_bad, mutable_nets=["NEW_SIG"], mutable_comps=["R_MUT"])
+    bad_codes = {i["code"] for i in r_bad["issues"]}
+    record("V48B", "verify_frozen_board 硬拦冻结器件移位/走线缺失/过孔误删(BLOCK)",
+           r_bad["overall"] == "BLOCK"
+           and {"PCB.FROZEN.COMP_MOVED", "PCB.FROZEN.LINE_MODIFIED", "PCB.FROZEN.VIA_DELETED"} <= bad_codes,
+           f"codes={sorted(bad_codes)}")
+
+    # V48C: CLI verify-frozen 离线退出码(0/1)与 JSON 报告输出
+    with tempfile.TemporaryDirectory() as td:
+        p_b = Path(td) / "base.json"
+        p_ok = Path(td) / "cur_ok.json"
+        p_bad = Path(td) / "cur_bad.json"
+        p_out = Path(td) / "vf.json"
+        p_b.write_text(json.dumps(base_snap), encoding="utf-8-sig")
+        p_ok.write_text(json.dumps(cur_ok), encoding="utf-8")
+        p_bad.write_text(json.dumps(cur_bad), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            c_ok = prg.main(["verify-frozen", "--baseline", str(p_b), "--current", str(p_ok),
+                             "--mutable-nets", "NEW_SIG", "--mutable-comps", "R_MUT", "--json-out", str(p_out)])
+            c_bad = prg.main(["verify-frozen", "--baseline", str(p_b), "--current", str(p_bad),
+                              "--mutable-nets", "NEW_SIG", "--mutable-comps", "R_MUT"])
+        saved = json.loads(p_out.read_text(encoding="utf-8")) if p_out.exists() else {}
+    record("V48C", "CLI verify-frozen 离线退出码(0/1)与 JSON 落盘正常",
+           c_ok == 0 and c_bad == 1 and saved.get("overall") == "PASS",
+           f"codes={(c_ok, c_bad)} overall={saved.get('overall')}")
+
+    # V48D: sch_pcb_sync_guard --baseline-erc 过滤旧板历史 NC 悬空脚，新增悬空仍强拦 + spec_check UTF-8 BOM 兼容
+    mk_nl = lambda comps: json.dumps({"version": "2.0.0", "components": comps}, ensure_ascii=False)
+    comps = {"u1": {"props": {"Designator": "U1", "Unique ID": "u1", "FootprintName": "QFP"},
+                    "pinInfoMap": {"1": {"net": "GND", "name": "GND"}}}}
+    hist_erc = [{"type": "warn", "rule": "CHECKFLOATPIN", "primitives": [{"designator": "U1", "name": "NC1"}]}]
+    rec_hist = {
+        "board": "RevBoard", "pcbName": "PCB_REV",
+        "schNetlist": mk_nl(comps), "pcbNetlist": [mk_nl(comps)],
+        "pcbComponents": [{"designator": "U1"}],
+        "schErc": hist_erc,
+        "pcbNetUsage": {"pad": {"GND": 1}, "line": {}, "via": {}, "pour": {}, "fill": {}},
+        "pcbDrcCats": [],
+    }
+    r_hist_pass = spg.evaluate_board_sync(rec_hist, baseline_erc=hist_erc)
+    rec_new_float = copy.deepcopy(rec_hist)
+    rec_new_float["schErc"] = hist_erc + [{"type": "warn", "rule": "CHECKFLOATPIN", "primitives": [{"designator": "U1", "name": "NEW_FLOAT"}]}]
+    r_new_block = spg.evaluate_board_sync(rec_new_float, baseline_erc=hist_erc)
+    with tempfile.TemporaryDirectory() as td:
+        bom_p = Path(td) / "bom.json"
+        bom_p.write_text(json.dumps({"layers": 2, "copper_oz": 1}), encoding="utf-8-sig")
+        loaded_bom = sc.load_json(bom_p)
+    record("V48D", "sch_pcb_sync_guard --baseline-erc 放行旧板历史 NC(降级 WARN)仍阻断新增悬空，且 load_json 兼容 UTF-8 BOM",
+           r_hist_pass["status"] == "PASS"
+           and any(w["code"] == "SYNC.SCH_FLOATING_ERC_HISTORICAL" for w in r_hist_pass["warns"])
+           and r_new_block["status"] == "BLOCK" and r_new_block["recommended_action"] == "DO_NOT_IMPORT_TO_PCB"
+           and loaded_bom.get("layers") == 2,
+           f"hist={r_hist_pass['status']} new={r_new_block['recommended_action']}")
+
+    # V48E: known-pitfalls 收录 SC-18 / PC-12 / PC-13 且 SKILL.md 升至 0.43 并包含 verify-frozen
+    kp = json.loads((ROOT / "data" / "known-pitfalls.json").read_text(encoding="utf-8"))
+    by_id = {p["id"]: p for p in kp.get("pitfalls", [])}
+    sk_txt = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+    record("V48E", "known-pitfalls 收录 SC-18/PC-12/PC-13（含 evidence）且 SKILL.md 同步 verify-frozen",
+           all(k in by_id and by_id[k].get("evidence") for k in ("SC-18", "PC-12", "PC-13"))
+           and "verify-frozen" in sk_txt,
+           f"has={[k for k in ('SC-18', 'PC-12', 'PC-13') if k in by_id]}")
+
+
+def test_v049_rev_highspeed_guard():
+    import pcb_routing_guard as prg
+
+    base_snap = {
+        "components": [{"ref": "U1", "x": 1000, "y": 1000, "layer": 1}],
+        "lines": [
+            {"id": "L_HS", "net": "USB_DP1", "layer": 1, "w": 6, "x1": 1000, "y1": 1000, "x2": 1300, "y2": 1000},
+            {"id": "L_LS", "net": "GPIO90", "layer": 1, "w": 6, "x1": 1000, "y1": 1100, "x2": 1300, "y2": 1100},
+        ],
+        "vias": [
+            {"id": "V_LS", "net": "GPIO90", "x": 1300, "y": 1100, "dia": 20},
+        ],
+    }
+    # V49A: allow_low_speed_adjust=True 时，仅微调低速老线(GPIO90) → PASS_WITH_WARN (退出码 0)，高速老线完好
+    cur_ls_adj = {
+        "components": [{"ref": "U1", "x": 1000, "y": 1000, "layer": 1}],
+        "lines": [
+            {"id": "L_HS", "net": "USB_DP1", "layer": 1, "w": 6, "x1": 1000, "y1": 1000, "x2": 1300, "y2": 1000},
+            {"id": "L_LS_NEW", "net": "GPIO90", "layer": 1, "w": 6, "x1": 1000, "y1": 1150, "x2": 1300, "y2": 1150},
+        ],
+        "vias": [],
+    }
+    r_ls = prg.verify_frozen_board(base_snap, cur_ls_adj, allow_low_speed_adjust=True)
+    record("V49A", "verify_frozen_board --allow-low-speed-adjust 低速微调降级 WARN 放行(高速线未动)",
+           r_ls["overall"] == "PASS_WITH_WARN" and r_ls["issue_count"] == 0
+           and r_ls["warning_count"] == 2
+           and all(w["code"] == "PCB.FROZEN.LOW_SPEED_ADJUSTED" for w in r_ls["warnings"]),
+           f"res={r_ls}")
+
+    # V49B: 即便开启 allow_low_speed_adjust=True，篡改高速老线(USB_DP1)仍强制 BLOCK(PCB.FROZEN.HIGH_SPEED_MODIFIED)
+    cur_hs_bad = {
+        "components": [{"ref": "U1", "x": 1000, "y": 1000, "layer": 1}],
+        "lines": [
+            {"id": "L_LS", "net": "GPIO90", "layer": 1, "w": 6, "x1": 1000, "y1": 1100, "x2": 1300, "y2": 1100},
+        ],
+        "vias": [{"id": "V_LS", "net": "GPIO90", "x": 1300, "y": 1100, "dia": 20}],
+    }
+    with tempfile.TemporaryDirectory() as td:
+        pb = Path(td) / "b.json"; pls = Path(td) / "ls.json"; phs = Path(td) / "hs.json"
+        pb.write_text(json.dumps(base_snap), encoding="utf-8")
+        pls.write_text(json.dumps(cur_ls_adj), encoding="utf-8")
+        phs.write_text(json.dumps(cur_hs_bad), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            c_ls = prg.main(["verify-frozen", "--baseline", str(pb), "--current", str(pls), "--allow-low-speed-adjust"])
+            c_hs = prg.main(["verify-frozen", "--baseline", str(pb), "--current", str(phs), "--allow-low-speed-adjust"])
+    r_hs = prg.verify_frozen_board(base_snap, cur_hs_bad, allow_low_speed_adjust=True)
+    record("V49B", "verify-frozen --allow-low-speed-adjust 严防高速老线被篡改(BLOCK=1)且低速微调返回 0",
+           r_hs["overall"] == "BLOCK" and c_ls == 0 and c_hs == 1
+           and any(i["code"] == "PCB.FROZEN.HIGH_SPEED_MODIFIED" for i in r_hs["issues"]),
+           f"codes={(c_ls, c_hs)} issues={r_hs['issues']}")
+
+    # V49C: known-pitfalls 收录 SC-19/PC-14/PC-15/PC-16，design-rules 含 high_speed_net_patterns 且 SKILL.md 为 0.47
+    kp = json.loads((ROOT / "data" / "known-pitfalls.json").read_text(encoding="utf-8"))
+    by_id = {p["id"]: p for p in kp.get("pitfalls", [])}
+    dr = json.loads((ROOT / "data" / "design-rules.json").read_text(encoding="utf-8"))
+    sk_txt = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+    need = ("SC-19", "PC-14", "PC-15", "PC-16")
+    audit_ref = 'references/power-rf-audit.md'
+    guide = (ROOT / audit_ref).read_text(encoding='utf-8')
+    record("V52A", "射频和电源复核入口覆盖版本、天线、保护、回流与并联端子",
+           audit_ref in sk_txt and all(key in guide for key in ['旧版已验证', '天线', '保护', '回流', '并联端子']),
+           audit_ref)
+    record("V49C", "v0.51 知识库(SC-19/PC-14..16)、高速特征规则库与 SKILL.md 0.51 一致",
+           all(k in by_id and by_id[k].get("evidence") for k in need)
+           and len(dr["pcb"]["routing"].get("high_speed_net_patterns") or []) >= 15
+           and 'version: "0.51"' in sk_txt,
+           f"has={[k for k in need if k in by_id]}")
+    cli_ref = (ROOT / "references" / "cli-runtime.md").read_text(encoding="utf-8")
+    snap_js = prg.LIVE_BOARD_SNAPSHOT_JS
+    record("V53A", "v0.48 收录 SC-20/PC-17、局域屏蔽环规范与 snapshot-board 铺铜/禁铺采集加固",
+           all(k in by_id and by_id[k].get("evidence") for k in ("SC-20", "PC-17"))
+           and "局域" in guide and "PROHIBIT COPPER" in guide
+           and "SC-20" in cli_ref and "PC-17" in cli_ref
+           and "prohibit_regions" in snap_js and "cp.getSource()" in snap_js,
+           "missing v0.48 artifacts")
+    demo_board = {
+        "prohibit_regions": [
+            {"id": "reg_all", "layer": 12, "poly": [["R", 100, 200, 100, 100, 0, 0]]},
+            {"id": "reg_l1",  "layer": 1,  "poly": [500, 500, "L", 600, 500, 600, 600, 500, 600, 500, 500]},
+        ],
+        "pads": [
+            {"id": "p_gnd_hit",  "net": "GND",       "layer": 12, "x": 150, "y": 150},
+            {"id": "p_earth_ok", "net": "GND_EARTH", "layer": 12, "x": 150, "y": 150},
+            {"id": "p_l2_ok",    "net": "GND",       "layer": 2,  "x": 550, "y": 550},
+            {"id": "p_l1_hit",   "net": "GND",       "layer": 1,  "x": 550, "y": 550},
+            {"id": "p_out_ok",   "net": "GND",       "layer": 12, "x": 900, "y": 900},
+        ],
+    }
+    hits53 = prg.find_gnd_pads_in_prohibit_regions(demo_board)
+    hit_pairs = {(h["pad_id"], h["region_id"]) for h in hits53}
+    record("V53B", "find_gnd_pads_in_prohibit_regions 精准检出被历史禁铺反锁的 GND 焊盘(PC-17)",
+           hit_pairs == {("p_gnd_hit", "reg_all"), ("p_l1_hit", "reg_l1")},
+           f"hits={hits53}")
+    record("V54A", "v0.49 收录 PC-18、第一性原理禁铺独立裁决与两轮跳板缝合地孔规范",
+           "PC-18" in by_id and bool(by_id["PC-18"].get("evidence"))
+           and "第一性原理" in guide and "两轮跳板" in guide
+           and "PC-18" in cli_ref and "第一性原理" in sk_txt,
+           "missing v0.49 PC-18 artifacts")
+    route_prio = (ROOT / "references" / "routing-priorities.md").read_text(encoding="utf-8")
+    record("V55A", "v0.50 收录 PC-19、跨封装接口统筹间距与主干衔接零锐角验收闭环",
+           "PC-19" in by_id and bool(by_id["PC-19"].get("evidence"))
+           and "PC-19" in cli_ref and "PC-19" in route_prio
+           and "45° 锐角" in route_prio,
+           "missing v0.50 PC-19 artifacts")
+    api_ref = (ROOT / "references" / "api-map.md").read_text(encoding="utf-8")
+    lib_ref = (ROOT / "references" / "library-selection.md").read_text(encoding="utf-8")
+    record("V56A", "v0.51 收录 SC-21..23/PC-20、免切页离线审计、Unique ID 还原、setNoConnect 与三段 BOM 归一化规范",
+           all(k in by_id and by_id[k].get("evidence") for k in ("SC-21", "SC-22", "SC-23", "PC-20"))
+           and "SC-21" in cli_ref and "PC-20" in cli_ref
+           and "getSchematicFile" in api_ref and "setNoConnect" in api_ref
+           and "uniqueId" in api_ref and "三段" in lib_ref,
+           "missing v0.51 SC-21..23/PC-20 artifacts")
+
+
 # ───────────────────────── 在线(可选) ─────────────────────────
 def test_live():
     import drc_check as dc
@@ -4054,7 +4390,61 @@ def main():
         pass
     test_gerber(); test_bomcpl(); test_spec(); test_rules_check(); test_workflow_release_drift(); test_privacy_and_fixtures(); test_real_fixtures(); test_skill_spec(); test_guard_and_lint()
     test_gate_revocation(); test_release_hardening(); test_gerber_hardening(); test_gerber_geometry(); test_annular_ring(); test_silk_to_pad(); test_arc_and_round_pad(); test_uncovered_completeness(); test_unknown_aperture_warn(); test_fmt_and_outline_empty(); test_bomcpl_hardening()
-    test_cli_hardening(); test_drc_hardening(); test_export_hardening(); test_pcb_routing_guard(); test_hw_calc(); test_chip_guard(); test_v029_audit_hardening(); test_v030_independent_audit_hardening(); test_schematic_aesthetics_guard(); test_v034_hw_review_hardening(); test_v035_orthogonal_45_chamfer(); test_v036_routing_stability_efficiency(); test_v037_absorbed_patterns(); test_v038_teardrop_guard(); test_v039_incremental_recheck(); test_v040_pad_center_exit_and_diff_pairs(); test_v041_topo_epad_and_rules_extra(); test_v042_review_hardening(); test_v043_schematic_zoning(); test_v044_pcb_silkscreen(); test_v045_schematic_ergonomics(); test_v046_senior_hw_sop_and_hard_guards()
+    test_cli_hardening(); test_drc_hardening(); test_export_hardening(); test_pcb_routing_guard(); test_hw_calc(); test_chip_guard(); test_v029_audit_hardening(); test_v030_independent_audit_hardening(); test_schematic_aesthetics_guard(); test_v034_hw_review_hardening(); test_v035_orthogonal_45_chamfer(); test_v036_routing_stability_efficiency(); test_v037_absorbed_patterns(); test_v038_teardrop_guard(); test_v039_incremental_recheck(); test_v040_pad_center_exit_and_diff_pairs(); test_v041_topo_epad_and_rules_extra(); test_v042_review_hardening(); test_v043_schematic_zoning(); test_v044_pcb_silkscreen(); test_v045_schematic_ergonomics(); test_v046_senior_hw_sop_and_hard_guards(); test_v047_sch_pcb_sync_guard(); test_v048_incremental_rev_and_bom(); test_v049_rev_highspeed_guard()
+    import sch_pcb_sync_guard as sg
+    nl={"components":{"x":{"props":{"Designator":"U1","Unique ID":"x"},"pinInfoMap":{}}}}
+    rec={"schNetlist":nl,"pcbNetlist":nl,"schErc":[{"type":"error","rule":"PIN2PAD","primitives":[]}]}
+    check=sg.evaluate_board_sync(rec)
+    record("V50A","空图元列表的 ERC error 也阻止整板导入",check["recommended_action"]=="DO_NOT_IMPORT_TO_PCB" and any(i["code"]=="SYNC.SCH_ERC_ERROR" for i in check["blocks"]),str(check))
+    record("V50B","同位号候选无法区分时不按数组顺序猜",sg._match_pcb_netlist([nl,nl],[{"designator":"U1"}]) is None,"ambiguous")
+    changed = json.loads(json.dumps(nl))
+    changed["components"]["x"]["pinInfoMap"]["3"] = {"name":"NC","net":""}
+    changed["components"]["x"]["props"]["Add into BOM"] = "no"
+    delta = sg.compare_schematic_revisions(json.dumps(nl), changed)
+    record("V50C","引脚缺失、NC 与 BOM 属性各自比较",len(delta["pin_changes"])==1 and len(delta["property_changes"])==1 and delta["pins_checked"]==1, str(delta))
+    dup = {"components":{"a":nl["components"]["x"],"b":nl["components"]["x"]}}
+    try:
+        sg.compare_schematic_revisions(dup,nl)
+        rejected = False
+    except ValueError:
+        rejected = True
+    record("V50D","重复位号无法逐引脚比较时明确报错",rejected,"duplicate")
+
+    import pcb_routing_guard as pg46
+    names = ["LCDLED+", "LCDLED-", "USB_DP2", "USB_DM2", "RS485-A7", "RS485-B7",
+             "ETH_TXP_", "ETH_TXN_", "DP_P2_", "DM_P2_", "CLK", "DAT0", "CANH2", "CANL2"]
+    pairs = {(p["net_p"],p["net_n"]) for p in pg46._auto_detect_diff_pairs(names)}
+    record("V51A","编号、后缀及 LED 电源排除",pairs=={("USB_DP2","USB_DM2"),("RS485-A7","RS485-B7"),("ETH_TXP_","ETH_TXN_"),("DP_P2_","DM_P2_"),("CANH2","CANL2")},str(pairs))
+    paths = {"C":{"segments":[{"mm":20,"ps_per_mm":6}],"other_ps":10},
+             "D":{"segments":[{"mm":10,"ps_per_mm":6},{"mm":10,"ps_per_mm":7}],"other_ps":5}}
+    timing = pg46.timing_window
+    r = timing(paths,"C",{"D":[-8,12]})["comparisons"]["D"]
+    record("V51B","多段与封装时延按有符号窗口验证",r=={"skew_ps":5,"status":"IN_WINDOW"},str(r))
+    r = timing(paths,"D",{"C":[1,10]})["comparisons"]["C"]
+    record("V51C","负偏斜不取绝对值",r=={"skew_ps":-5,"status":"OUT_OF_WINDOW"},str(r))
+    del paths["D"]["other_ps"]
+    r = timing(paths,"C",{"D":[-8,12]})["comparisons"]["D"]
+    record("V51D","缺少延时证据保留未知",r["status"]=="UNKNOWN",str(r))
+    try:
+        timing(paths,"C",{"D":[9,-1]})
+        invalid=False
+    except ValueError:
+        invalid=True
+    record("V51E","时延窗口顺序校验",invalid,"window")
+    lane = ["IO20/MIPI_TX_D0P","IO21/MIPI_TX_D0N"]
+    hits = pg46._auto_detect_diff_pairs(lane)
+    record("V51F","复用功能前缀不同也能识别一对",len(hits)==1 and hits[0]["net_n"]==lane[1],str(hits))
+    hits = pg46._auto_detect_diff_pairs(lane+["IO22/MIPI_TX_D0N"])
+    record("V51G","多个同名复用候选保留歧义",not hits,str(hits))
+    links={"components":{key:{"props":{"Designator":key},"pinInfoMap":{str(i+1):{"net":n}for i,n in enumerate(ns)}}for key,ns in {"A":["SIG"],"R":["SIG","LOAD"],"B":["LOAD"]}.items()}}
+    got=sg.series_channel(links,("A",1),[("R",1,2)],("B",1))
+    record("V51H","跨串阻依指定端点追踪",got==["SIG","LOAD"],str(got))
+    try:
+        sg.series_channel(links,("A",1),[("R",2,1)],("B",1))
+        bad=False
+    except ValueError:
+        bad=True
+    record("V51I","串联路径不连续时报错",bad,"break")
     if "--live" in sys.argv:
         test_live()
     fails = [r for r in RESULTS if not r[2]]

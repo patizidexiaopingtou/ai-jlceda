@@ -21,17 +21,17 @@
 
 - **P1 定尺子**：按层数加载官方预设，跑 `rules_check.py --live --process process.json --save-config rules.json --json-out p1_rules.json`，通读《P3 布线硬约束速查卡》（最严铜间距/过孔下限/差分等长容差/铺铜模式）。
 - **P2 冻孔零重叠布局**：`snapshot` 冻结机械孔 → 按全包络 BBox 分区布局 → `check-overlaps` + ○ `check-placement` **0 BLOCK 后才准画第一根线**（PC-08）。
-- **P3 全手动分优先级布线**：**永久严禁 `autoRouting`/`startAutoRouting`（PC-09）**；按“功率环 → 模拟/时钟 → 差分等长 → 数字 → 密板孤立 SMD GND 主动就近打地孔（PC-11）”手动规划并离线预验算，严格**先建过孔再建走线（PC-10）**，走线定稿后加泪滴并一次性重建铺铜（PC-06/07）。
+- **P3 按约束布线**。默认优先闭合关键回路、保护回流，再处理高速与时序，低风险线最后。窄口和布局依赖可调整此顺序。方法见 routing-priorities.md。PC-09 针对特定客户端调用。
 - **P4 一次快照七维收口**：`snapshot-board --out board.json` → 一键 `audit-all --input board.json` + `render-svg` + `drc_check.py` 0 错 + 逐项审 WARN。
 
 ## 2. 层叠规划与回流参考平面
 
-- **双层板**：优先底层保持大面积连续参考地平面；顶层主布信号与电源；不可避免走底层的短跳线必须贴近且垂直跨度最小，严禁 `> 15 mm` 长线割裂大电流或高速信号回流路径（`PCB.ROUTE.REF_PLANE_CUT` 预警）；大铜区边缘与跳线/换层处用多点 GND 过孔缝合。
+- **双层板**。优先保留连续参考面。根据布线密度决定主布面与跨层位置。用实际回流几何判断割裂，15 mm 仅作为脚本筛查量。
 - **四层及以上板**：
   - 经典四层推荐 `Top(Sig+Pwr) / L2(完整GND) / L3(PWR或GND) / Bottom(Sig)`，高速与敏感信号紧邻完整地平面；**相邻信号层遵循正交主走线方向**（如 Top 主横向、Bottom 主纵向），可同时大幅提升布通率并降低跨层平行宽边串扰；
   - 高速信号或强干扰信号换层时，在信号过孔旁紧贴放置回流地过孔（stitching via，高速优选 `≤ 2 mm`，通用红线 `≤ 5 mm`，由 `PCB.ROUTE.VIA_NO_RETURN_GND` 监测）；
   - 差分线与关键时钟严禁跨参考平面分割槽。
-- **阻抗控制**：涉及 USB（90Ω）、Ethernet（100Ω）、CAN/RS-485（120Ω）、RF（50Ω）、DDR/SDIO/MIPI 等受控阻抗时，必须查板厂对应叠层阻抗计算器并留痕，绝不凭经验猜线宽。
+- **阻抗控制**。先确认目标、模式与公差来源，再根据实际叠层、铜厚、介质、阻焊与周围铜计算线宽和间距。总线电缆终端值不能直接当作所有板内段的阻抗要求。
 
 ## 3. 机械基线保护与全包络布局
 
@@ -40,7 +40,7 @@
   python $S/scripts/pcb_routing_guard.py snapshot --out mech_baseline.json
   ```
   操作后必须运行 `verify-holes --baseline mech_baseline.json` 断言机械孔数量、坐标、孔径与锁定状态 100% 一致；任意丢失/偏移/改径/解锁直接 `BLOCK`。
-- **全包络防碰撞（PC-02）**：通过 `pcb_Primitive.getPrimitivesBBox([id])` 逐图元实测，器件占用取 `max(器件本体, 外伸焊盘, courtyard)`——防止 SOT-223 大散热焊盘、大功率电感或接插件引脚外伸造成近邻碰撞。
+- **全包络防碰撞与旧板冻结铜线避让（PC-02/PC-12）**：通过 `pcb_Primitive.getPrimitivesBBox([id])` 逐图元实测，器件占用取 `max(器件本体, 外伸焊盘, courtyard)`——防止 SOT-223 大散热焊盘、大功率电感或接插件引脚外伸造成近邻碰撞；**旧板增量改版（轨道 B）**放置新增或移动 SMD 器件时，除避开固定器件 BBox 外，还必须将**未改动冻结网络的 Top 层走线**一并设为禁布区（Frozen-Copper-Aware Placement），并跑 `pcb_routing_guard.py verify-frozen --baseline board_v0.json --current board_new.json` 断言未涉及改动的核心走线、过孔与老器件 100% 完好未动。
 - **分区原则**：外部接口按结构锁死在板边 → 防护器件紧贴接口入口 → 电源/功率区、数字 MCU 区、高敏模拟/传感器区、射频区物理分区隔离，互不跨区穿线；去耦电容紧贴电源脚并保证“先过电容焊盘再进芯片引脚”。
 - **块级距离硬校验（承接 G1 交接）**：将 G1 产出的 `placement-rules.json`（模板见 `assets/placement-rules.template.json`）在布局定稿前喂给守卫脚本：
   ```bash
@@ -108,11 +108,12 @@
   ```
   扫描同网络同层全部铜线、折线、圆弧端点、过孔与铺铜（全部阈值来自 `data/design-rules.json`），检出任一硬阻断即返回 `BLOCK`（退出码 1）；增量迭代传 `--baseline` 时零新增阻断退 `0`（同时报告历史遗留项），最终 G4 放行前须跑全量清零。
 - **布线后电源线宽审计**：原生 DRC 不拦把大电流线误画成细线，通过 `audit-all --power-rules power-widths.json`（或单跑 `check-power-widths`）逐段核对最小线宽与过孔数。
-- **密脚扇出几何验算**：平行线齐转 45° 时外侧线拐点须延后 $e = p(\sqrt{2}-1)$ 防斜段挤爆间距；密脚交错打过孔后除查孔距外须再核**中间走线穿两孔间**的线-孔净距（均可用 `hw_calc.py fanout-gap --kind bend|via|lane` 确定性验算）。
-- **原子写入、延后铺铜与外科手术改线（PC-04/05/06/07/10/11）**：
-  - **先孔后线（PC-10）**：先 9 参 `pcb_PrimitiveVia.create` 放齐过孔再 `pcb_PrimitiveLine.create` 画顶/底层线，避免 4.1.128 增量连通图未缝合导致跨层假 `Connection Error`；
-  - **密板孤立 SMD `GND` 主动打地孔（PC-11）**：被信号线围挡的顶层去耦/IC 地脚主动就近扇出短直地线打独立地孔直下底层地平面；排 `Connection Error` 按 MST 双端点找真孤立焊盘，勿误删正常主地孔；
-  - **局改与延后铺铜（PC-04/05/06/07）**：局部修违例严禁 `clearRouting()`，删微折线（`≤2 mil`）收拢至焊盘中心；删锁定线先解锁、多轮改线前重读坐标防共线合并；迭代期不反复铺铜，用 `--baseline` 增量修净走线，定稿后统一 `pcb_teardrop.py add` 并一次性 `rebuildAllCopperRegions()`（仅返计数），最后 `snapshot-board` + `audit-all` + `drc_check.py` 终验清零并逐层排查孤岛/细铜桥。
+- **密脚同步成束扇出与改版分级规范（PC-14/15/16）**：
+  - `pitch ≤ 0.5 mm` 密脚 IC 先同步成束平行阶梯扇出并锁定再路由主干（防先画脚封死相邻脚）；平行线齐转 45° 外侧拐点延后 $e = p(\sqrt{2}-1)$，交错孔间穿线用 `hw_calc.py fanout-gap` 验算；
+  - 改版扩框须同步外移全部板边/排母架空子板外设（保持双排母原精确间距，PC-14）；删旧件须清理通往已删焊盘的悬空残段老线（PC-15）；增量改版坚持“高速老线硬锁定 + 低速老线受控微调”，收口用 `verify-frozen --allow-low-speed-adjust` 审计（PC-16）。
+- **原子写入、延后铺铜与外科手术改线（PC-04..13/16）**：
+  - **先孔后线（PC-10）**：先 9 参建全部过孔再建走线，防 4.1.128 跨层假 `Connection Error`；被围挡顶层 SMD `GND` 主动就近打地孔直下底层地平面（PC-11）；
+  - **四件套清旧铜与精确避障（PC-12/13/16）**：严禁 `clearRouting()`；搬家网络清 `Line+Via+Fill+Arc` 四件套；离线避障读 `line['w']`/`via['dia']`、大通孔取 `max(w, hole+ring)` 并纳入 `Fill/Region/Arc/Polyline` 及无网 `holes[]`；定稿统一 `pcb_teardrop.py add` 并一次 `rebuildAllCopperRegions()`，最后 `snapshot-board` + `audit-all` + `verify-frozen` + `drc_check.py` 清零。
 
 ## 7. DFM / DFA / DFT 与丝印收尾
 

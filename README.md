@@ -3,7 +3,7 @@
 > **通用电子硬件工程 + 嘉立创EDA专业版（LCEDA / EasyEDA Pro）全流程** skill —— 覆盖方案计算、原理图全领域评审、内置 CLI/Source API 驱动、生产级 PCB 叠层/布局/布线与后布线语义审计、Gerber / BOM / 坐标独立复核与本地封存，以及首版 Bring-Up / ECO 闭环。
 > A universal hardware-engineering & JLCEDA / EasyEDA Pro skill built on a 4-layer fail-closed architecture with zero external dependencies.
 
-状态：**0.42 beta（个人维护分支，通用硬件全流程单一版）** · 许可：MIT（第三方引文见 [LICENSE](LICENSE)） · 离线仅依赖 **Python ≥ 3.8 标准库**
+状态：**0.51 beta（个人维护分支，通用硬件全流程单一版）** · 许可：MIT（第三方引文见 [LICENSE](LICENSE)） · 离线仅依赖 **Python ≥ 3.8 标准库**
 
 > **维护说明**：本 skill 为个人独立维护的唯一通用硬件 skill，不跟随任何上游。连 EDA **只走嘉立创EDA专业版官方内置 CLI**（`lceda-pro` / `easyeda-pro` ≥ 4.1.70），彻底不使用任何 Node.js / 扩展 / 网关 / Bridge 服务。所有版本变更见 [CHANGELOG](CHANGELOG.md)。
 
@@ -19,7 +19,7 @@
    - `pcb_routing_guard.py` + `pcb_teardrop.py`：一次全板统一快照（`snapshot-board`，含器件合并焊盘全包络与 Layer 11 圆/矩板框）、**零配置全板器件防重叠与板框越界硬守卫（`check-overlaps`，PC-08）**、**P4 一键七维综合守卫（`audit-all`）**、离线分层 SVG 预览（`render-svg`）、机械孔白名单前后对账、块级距离约束联动防重叠、稳定性与效率全维布线守卫（支持 `--exempt-nets` / `--allow-right-angle` / `--only-nets` / `--baseline`）、差分对防误配审计、电源最小线宽语义审计、PCB 丝印位号统一 `0°` 朝向/≥6mil 线宽/防遮挡与连接器引脚标注守卫（`check-silkscreen`）及官方参数圆弧焊盘泪滴自动生成；
    - `rules_check.py`（支持 `--live` 一键直读当前 PCB 规则、`--json-out` 落盘并输出《P3 布线硬约束速查卡》含最严铜间距/过孔/差分等长/铺铜模式）/ `cli_client.py`（永久静态拦截下单与 `autoRouting`/`startAutoRouting` 自动布线红线 PC-09）/ `drc_check.py`（`--baseline` 零新增退 `0`）/ `export_gerber.py` / `gerber_guard.py` / `export_bom_cpl.py` / `bom_cpl_guard.py` / `workflow.py` / `release.py`（规范漂移检测工具位于 `tools/spec_drift.py`）。
 3. **按需领域知识库层**（`references/`，单篇 `< 20KB`、单层无嵌套）：资深硬件工程师双轨六阶段 SOP（先干什么→怎么干→怎么验）、七大领域原理图评审（假设先行）、通用生产级 PCB 叠层/热/EMC/DFM、内置 CLI 与 4.1.128 黄金 JS 范例、高风险升级与 Bring-Up/ECO、嘉立创工艺与 BOM/坐标规范。
-4. **缺陷注入自测与治理层**（`tests/` + `tools/`）：374 项主回归 + 38 项 Agent Skills 规范校验 + 隐私扫描 + 自动生成的 [`docs/workflow.html`](docs/workflow.html)。
+4. **缺陷注入自测与治理层**（`tests/` + `tools/`）：407 项主回归 + 38 项 Agent Skills 规范校验 + 隐私扫描 + 自动生成的 [`docs/workflow.html`](docs/workflow.html)。
 
 ---
 
@@ -59,7 +59,7 @@ python -B tests/run_tests.py
 ```
 
 **安装后三项自检**：
-1. `SKILL.md` 的 `metadata.version` 为 **`0.41`**；
+1. `SKILL.md` 的 `metadata.version` 为 **`0.51`**；
 2. `scripts/cli_client.py`、`scripts/hw_calc.py`、`scripts/chip_guard.py`、`scripts/pcb_routing_guard.py` **存在**；
 3. `scripts/bridge_client.py` **不存在**（本 skill 彻底不使用网关/Bridge）。
 

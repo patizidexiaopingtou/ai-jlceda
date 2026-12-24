@@ -14,7 +14,8 @@
 | 通用 | 当前文档/工程 | `dmt_SelectControl.getCurrentDocumentInfo()`、`dmt_Project.getCurrentProjectInfo()`、`dmt_Schematic.getAllSchematicsInfo()` |
 | 通用 | 打开文档/保存/等待 | `dmt_EditorControl.openDocument(uuid)`、`waitForDocumentReady(tabId)`、`dmt_Project.waitForReady(uuid)`、`sch_Document.save()`、`pcb_Document.save()` |
 | 通用 | 版本/路径 | `sys_Environment.getEditorCurrentVersion(onlySemantic)`、`sys_FileSystem.getProjectsPaths()`（仅半/全离线可用，在线须 `try/catch`，见 SC-14） |
-| S2（首选 Source） | 原理图源数据读写 | `sch_SourcePrimitiveComponent.(add\|remove\|get\|addNetFlag)`（跨封装替换因 BBox 差 >5% 会 `REPLACE_REJECTED`，走 `remove+add`，见 SC-09）、`sch_SourcePrimitiveWire.(add\|remove)`、`sch_SourcePrimitiveAttribute.(addNetLabel\|updateNetLabel\|removeNetLabel)`、`sch_SourcePin.getGeometry` |
+| S2（首选 Source） | 原理图源数据读写 | `sch_SourcePrimitiveComponent.(add\|remove\|get\|addNetFlag)`（跨封装替换因 BBox 差 >5% 会 `REPLACE_REJECTED`，走 `remove+add` 后用画布 `modify(newId,{uniqueId:oldUid})` 还原 UID 保 PCB 映射，见 SC-09/SC-22）、`sch_SourcePrimitiveWire.(add\|remove)`、`sch_SourcePrimitiveAttribute.(addNetLabel\|updateNetLabel\|removeNetLabel)`、`sch_SourcePin.(getGeometry\|setNoConnect)`（`getGeometry` 传 `primitiveId`；空脚打 NC 必须用 `setNoConnect`，见 SC-22/SC-23） |
+| S2/S3（整包离线审计） | 多页原理图一次拉取 | `sys_FileManager.getSchematicFile()`（先显式切至目标主原理图页并核验 `docInfo` 防多板串板，一次导出全页 `.epru` + `DEVICE` 源码离线查悬空标识与核算 BOM，比逐页切签快 10× 且避 `getProjectFile()` 超 8MB 限制，见 SC-21） |
 | S2（Barrier） | Source 写入等待栅栏 | `sch_SourceDocument.waitForPersistReady({projectId})`、`sch_Document.waitForAllDocsConsistent({timeoutMs})` |
 | S2（画布回退） | 放置器件 / 连线 / 引脚 / BBox | `sch_PrimitiveComponent.create(...)`、`createNetFlag(type, net, x, y, rot)`（地符号 `type` 须传 `'Ground'` 勿传 `'GND'`，方向见 SC-08/SC-09）、`getAllPinsByPrimitiveId(id)`、`sch_Primitive.getPrimitivesBBox([id])`、`sch_PrimitiveWire.create(line, net)`（仅主干传一次 `net`，已有 netflag 省略，见 SC-07）、`sch_Primitive*.getAll()` |
 | S3 | 原理图原生 ERC 与网表 | `sch_Drc.check(false, false, true)`（必须三参返回详情列表；删建导线后须在独立 eval 或 `save()` 后复核，见 SC-07）、`sch_Netlist.getNetlist()`（用于核对 SCH↔PCB 网表同步，见 SC-06） |
@@ -70,6 +71,15 @@ const poly = pts => Array.from({ length: Math.floor((pts.length - 2) / 2) }, (_,
 await eda.sch_SourcePrimitiveWire.add({ ...ctx, line: [...poly([260, 910, 330, 910, 375, 910]), ...poly([330, 910, 330, 880])] });
 await eda.sch_SourceDocument.waitForPersistReady({ projectId });
 await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 30000 });
+// 3) 跨封装 remove+add 后还原原 Unique ID 保 PCB 关联不断 + 批量给空引脚打 NC 标记（避 SC-22/SC-23）
+// 须在目标页 openDocument + waitForAllDocsConsistent 后执行：
+await eda.sch_PrimitiveComponent.modify(newPrimId, { uniqueId: oldUniqueId });
+const pins = (await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(compId)) || [];
+for (const p of pins) {
+  if (ncPinNums.has(String(p.getState_PinNumber ? p.getState_PinNumber() : p.pinNumber))) {
+    await eda.sch_SourcePin.setNoConnect({ ...ctx, primitiveId: compId, pinId: p.getState_PrimitiveId(), noConnect: true });
+  }
+}
 return { ok: true };
 ```
 

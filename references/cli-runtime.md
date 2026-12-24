@@ -91,6 +91,8 @@ Source 写入返回仅代表变更进入持久化队列，**不代表已落盘�
   - **SC-10**：原理图整块搬移须走**两阶段隔离暂存**（导线先移至互不相交暂存槽再搬器件后归位，防原地移线触发 EDA 自动合线串网）；`setState_Line` 必须传取整后的嵌套 4 元段数组 `[[x1,y1,x2,y2],...]` 并保 `net`；导线 `Name` 标签须用 `toAsync() → setState_X/Y → done()` 同步移位；零长线 `[x,y,x,y]` 改为网络旗外移 10 单位补短线。
   - **SC-11**：关联 PCB 同步原理图 `$1N` 自动网名重编号时，除 `importChanges(undefined, true)` 与更新 `Line`/`Via`/`Arc` 外，须同步更新 `pcb_PrimitiveFill.getAll()` 中挂旧网名的泪滴/填充区，防大量 `Clearance/Connection Error`。
   - **SC-12..15**：大批量删图元优先 `sch_Source*.remove`（画布循环 `delete` 易阻塞 900s，且建议传 `--timeout 60~120`）；`lib_Device.getByLcscIds()` 返回对象用于 `sch_SourcePrimitiveComponent.add`（勿直接喂画布 `create`）；`sys_FileSystem.getProjectsPaths()` 在 ONLINE 模式必报错须 `try/catch`；独立 `_NETLABEL_` 不会被 `sch_PrimitiveAttribute.getAll()` 返回，`schematic_aesthetics_guard.py` 已自动从 `getDocumentFile()` 拦截空/孤立网络标签并用 `removeNetLabel` 清理。
+  - **SC-16 / SC-17**：多 PCB 工程中 `pcb_Net.getNetlist()` 返回所有已打开 PCB 页签的网表数组，必须按画布器件位号集匹配当前板防串板；调用 `importChanges(undefined, true)` 前必须先跑 `scripts/sch_pcb_sync_guard.py`（旧板改版可传 `--baseline-erc` 过滤历史 NC 脚）确认原理图无新增悬空 ERC（防反向清空 PCB 正常网络）并核对器件/封装/Value/MPN/C 编号/BOM/引脚网络全维度只读 Diff。
+  - **SC-18**：画布 `sch_PrimitiveWire.create` 拒斜线（`dx!=0 && dy!=0`）、共线重叠与 `<10mil` 短段（给既有无名导线补挂网名优先 `createNetPort('BI', net, x, y, 0)`）；修改器件 `addIntoBom`/`otherProperty` 须走 `c.toAsync() → setState_AddIntoBom()/setState_OtherProperty() → await c.done()` 避开 `modify` 的 `cmdKey` 解构异常。
   - **PC-04**：重建铺铜接口为 `eda.pcb_PrimitivePour.rebuildAllCopperRegions()`，其返回值含 100KB+ `complexPolygon` 数组，JS 中严禁直接 `return` 原始返回值（仅返回数量/布尔）。
   - **PC-05**：删锁定铜线前须先 `pcb_PrimitiveLine.modify(id, { primitiveLock: false })`；同网同层同宽共线 `create` 会被 EDA 自动合并，多轮改线删段前必重读坐标并在每轮结尾跑 `drc_check.py`。
   - **PC-07**：`pcb_PrimitivePour.create(..., preserveSilos=false, ...)` 去孤岛时可能剥离密线口袋内的孤立缝合地孔并引发 DRC `Connection Error`；每次铺铜重建后必须立刻跑 `drc_check.py` 闭环确认。
@@ -98,6 +100,12 @@ Source 写入返回仅代表变更进入持久化队列，**不代表已落盘�
   - **BR-04 / PC-09**：`pcb_Document.autoRouting()` / `startAutoRouting()` 破坏分区、割裂参考地且有 900s 卡死风险 → 本 skill 永久禁止调用自动布线（`cli_client.py` 静态拦截），所有 PCB 必须全手动布线。
   - **PC-10**：4.1.128 中先建走线后建过孔会导致增量 DRC 连通图未缝合既有底层线，引发跨层信号网报假 `Connection Error` → 必须先建全部过孔再建连接线段（或重建底层线）→ `rebuildAllCopperRegions()` → `save()`。
   - **PC-11**：4.1.128 `Connection Error` 按 MST 飞线双端点输出（会把已通底层的参考地孔一并列出），且密板顶层十字花铺铜难连入被围挡 SMD `GND` 焊盘 → 主动为孤立 SMD `GND` 焊盘就近打地孔直下底层地平面，排障切勿误删正常地孔。
+  - **PC-12 / PC-13**：旧板增量改版（轨道 B）须先 `snapshot-board` 冻原板基线，新/移器件同时避开固定器件 BBox 与冻结 Top 铜线，清理搬家网络须同步删 `Line+Via+Fill(泪滴)+Arc` 四件套，并跑 `verify-frozen` 证明未改动核心区 100% 未动；离线读取 `board.json` 做避障/净距预检须读真实字段 `line['w']`、`via['dia']` 并纳入 `Fill/Region/Arc/Polyline` 铜块障碍。
+  - **SC-20 / PC-17**：`sch_SourcePrimitiveComponent` 无 `getAll()` 且 `updateAttribute` 不改网名，仅切换电源/地网络旗网名时用 `get` 核对坐标后原位 `removeNetFlag + addNetFlag`（零 `$1N` 漂移）；PCB 搬移旋转器件后布线前须回读 `pcb_PrimitivePad.getAll()` 核实焊盘绝对坐标，建孔按 `pcb_PrimitiveVia.create(net, x, y, holeDiameter, diameter)` 孔径在前；焊盘改回 `GND` 或器件迁出后须同步清理原位失效 `PROHIBIT COPPER` 禁铺区再重铺铜。
+  - **PC-18**：审查禁铺区须按第一性原理（电压/IPC-2221 间隙、PPTC 主散热路径、木桶耐压与天线形态）逐块独立裁决，不得盲从旧工程锁定块（低压 PPTC、孤立端接洞、外接 IPEX 屏蔽模组本体、一体成型电感与过高速线背靠背磁件均应正常铺地）；同批对外隔离变压器须全数对称设双层 `MULTI` `NO_POURS([7])` 中带禁铺并先清中带误打纯缝合孔；密线双层板采用“两轮跳板缝合地孔”+ 制造层逐孔双面落铜实测验真（0 单面废孔）。
+  - **PC-19**：跨封装换件优先复用工程库同款（`lib_Device.search(..., projectId)`）按引脚偏移与 `mirror/rotation` 原位 `remove(withWires:false)+add`，回读引脚与三参 ERC 零悬空后再 `importChanges`；写 PCB 脚本前核验文档 UUID（不符则先 `openDocument(uuid)+waitForDocumentReady` 激活再二次校验）；重布新线前按点到线段真实距离分同层 SMD/多层 TH 焊盘离线验算，落线重铺后必跑 `drc_check` + `check-routing --only-nets`（防衔接点 45° 锐角）+ `verify-frozen` 闭环。
+  - **SC-21 / SC-22 / SC-23**：多页大工程全原理图离线审计（悬空网络标识/标签、全板 BOM 核算）显式切至目标主原理图页并核验 `docInfo` 后调 `eda.sys_FileManager.getSchematicFile()` 一次性导出 `.epru` 包离线解析（防多板 `getAllSchematicPagesInfo()[0]` 串板与 `getProjectFile()` 超 8MB 失败）；批量换料走 `remove(withWires:false)+add` 后，按页 `openDocument` + `waitForAllDocsConsistent` + 画布 `sch_PrimitiveComponent.modify(newId, { uniqueId: oldUid })` 100% 还原原 `Unique ID` 保 PCB 映射不断，短补线走画布 `sch_PrimitiveWire.create` 自动吸附合网（`SCH_SourcePin.getGeometry` 参数须传 `primitiveId`）；批量打空脚 NC 标记不用画布 `setState_NoConnected`，须取画布真实 `pinId` 后调 `eda.sch_SourcePin.setNoConnect` 落盘。
+  - **PC-20**：已有 2 层板叠加器件标准化与 BOM 跨封装归一化时，先将拟变更封装新焊盘离线叠加 `board.json` 仿真防 2 层定制 BGA 新增 NC 球撞穿顶层既定走线；按「0 改焊盘批次 → 器件标准化单项 → 跨封装批次」三段独立同步 PCB，每段以 `save` + 严格 DRC=0 + `snapshot-board` 收口，局部冲突区回读实测焊盘外径与底层空带精算位姿并验非目标 0 移位。
 
 ## 6. 强制拦截红线
 

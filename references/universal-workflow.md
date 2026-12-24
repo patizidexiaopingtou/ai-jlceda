@@ -14,7 +14,7 @@
 
 - **高风险安全域先行拦截**：涉及高压市电（`>60V DC` / `>30V RMS AC`）、锂电/BMS 储能、医疗/车规/航空、特种设备（电梯/塔机联锁）或官方 RF/EMC 认证，开篇标红声明须人工专家签审与实测认证，严禁自主宣称安规/认证放行（见 `bringup-and-eco.md`）。
 - **三档任务分级（避免过度门禁）**：
-  - **L0 局部编辑 / 单点计算**（改阻值、补下拉、局改几根线、单项公式算账）：直接操作 + 局部回读/增量 ERC 或 DRC，**不建** `chips.json`/`placement-rules.json`/`power-widths.json`，**不走** `workflow.py confirm`。
+  - **L0 局部编辑 / 单点计算**（改阻值、补下拉、局改几根线、单项公式算账）：直接操作 + 局部回读/增量 ERC 或 DRC，**不建** `chips.json`/`placement-rules.json`/`power-widths.json`，**不走** `workflow.py confirm`；**但只要改了已关联 PCB 的原理图，必须跑 `sch_pcb_sync_guard.py` 并按“同步触发矩阵”处理后才可动 PCB**。
   - **L1 单阶段评审 / 局部改板**（审原理图、修已有 PCB 重叠/DRC）：直达对应阶段，常规评审“假设先行 + 显式前提”，仅当存在对应敏感/大电流电路且进下阶段时按需产交接物；迭代改图/改线用 `--baseline`（零新增阻断退 `0`）。
   - **L2 完整制板与封存放行**：严格按 Phase 0–5 首尾衔接并执行 G1–G5 原话确认与 `release.py --apply`。
 - **双轨接手策略**：
@@ -43,27 +43,36 @@
 
 - **先干什么**：先保电路功能与连接 100% 正确（杜绝绕过保护/限流器件、断连、异网短路），再按电路类型分色模块框隔开整洁排版，最后锁封装并同步 PCB 网表。
 - **怎么干**：分批写入（器件 ≤12、导线 ≤15）；避开 4.1.128 坑（移件优先画布 `modify` 避 `SC-01`、选型传精确 MPN/C 编号 `SC-02`、跨页用 Net Port `SC-04`、整块搬移走两阶段隔离暂存 `SC-10`、删 >10 图元走 Source `remove` `SC-12`、清悬空 `_NETLABEL_` `SC-15`）；L1/L2 按需产出 `placement-rules.json` 与 `power-widths.json`；**关联 PCB 改线后同步 `$1N` 网名与 Fill 泪滴网名（`SC-06`/`SC-11`）并执行 `importChanges(undefined, true)`**。
-- **怎么验证**：独立 eval 三参 `sch_Drc.check(false, false, true)` = 0；`schematic_aesthetics_guard.py` = 0 BLOCK；全板 `FootprintName`/`Add into BOM`/EPAD 完好；关联 PCB `drc_check.py` 零 `Netlist Error`。
-- **不过怎么退**：有 ERC/美学 BLOCK/封装缺/网表不一致 → 回 S2/S4 修复并重同步，未清零绝不进 PCB 布局布线。
+- **怎么验证**：独立 eval 三参 `sch_Drc.check(false, false, true)` = 0；`schematic_aesthetics_guard.py` = 0 BLOCK；全板 `FootprintName`/`Add into BOM`/EPAD 完好；**关联 PCB 必跑 `sch_pcb_sync_guard.py` 退出码 `0`（`SYNC_OK`）**且 `drc_check.py` 零 `Netlist Error`。
+- **不过怎么退**：有 ERC/美学 BLOCK/封装缺/网表或属性不一致 → 回 S2/S4 修复并重同步，未清零绝不进 PCB 布局布线。
 
-### Phase 3｜PCB 定尺子 → 冻机械基线 → 零重叠分区布局（P1–P2 → G3）
+#### 原理图变更 → 导入更新 PCB 强制触发矩阵与防毁板红线（SC-06 / SC-11 / SC-17）
 
-- **先干什么**：先拿到整板真实布线尺子并冻结机械孔，再做全板零重叠分区布局——**布局没过门禁，严禁画第一根线**。
+| 原理图变更类型 | 是否必须先导入更新 PCB 再改 PCB | 强制执行动作与验收 |
+|---|---|---|
+| **① 增/删/替换器件，或更换封装** | **必须导入** | 先保原理图 ERC=0 → 跑 `sch_pcb_sync_guard.py` 核对只读 Diff → 执行 `pcb_Document.importChanges(undefined, true)` → 重新布局过 `check-overlaps` 后再布线 |
+| **② 改引脚连接、增删/重命名网络、改差分对/网络类** | **必须导入** | 同上，导入后强制重建铺铜并清除孤网/死铜（`PC-03`），再局改走线 |
+| **③ 仅改器件 `Value` / `Manufacturer Part` / 立创 C 编号 / `Add into BOM`** | **必须导入**（原生 DRC 常不报 `Netlist Error`！） | 必须执行 `importChanges(undefined, true)` 刷新 PCB 侧器件属性，防后续导出 PCB BOM/坐标贴错料，并用 `sch_pcb_sync_guard.py` 复核 0 差异 |
+| **④ 删建无名导线仅致 `$1N` 自动网名重编号（拓扑未变）** | **须同步网名** | 按 `SC-06`/`SC-11` 同步 PCB `Pad`/`Line`/`Via`/`Arc`/`Fill`（含泪滴）旧网名→新网名 + `importChanges(undefined, true)` + 重建铺铜 |
+| **⑤ 纯版面整理（模块框/文字/两阶段移线，拓扑与属性不变）** | **不应触发导入** | 改完跑 `sch_pcb_sync_guard.py` 断言 0 漂移；若检出漂移说明版面操作破坏了连线，须先修原理图而非盲目导入 |
+
+> **防反向毁板导入硬红线（`SC-17`）**：调用 `pcb_Document.importChanges(undefined, true)` 前，**必须先运行 `sch_pcb_sync_guard.py` 确认原理图无悬空引脚/悬空导线 ERC（`CHECKFLOATPIN`/`SHOWFLOATING`/`SHOWDANDLING`）并核对只读 Diff**。若脚本报 `DO_NOT_IMPORT_TO_PCB`，**严禁执行导入**（否则会把 PCB 上既有正常网络清空），必须先修复原理图脱焊！
+
+### Phase 3｜PCB 同步预检 → 定尺子 → 冻机械基线 → 零重叠分区布局（P0–P2 → G3）
+
+- **先干什么**：**先过 P0 原理图↔PCB 同步硬门禁**，再拿到整板真实布线尺子并冻结机械孔，随后做全板零重叠分区布局——**未同步或布局没过门禁，严禁画第一根线或直接改 PCB**。
 - **怎么干**：
+  - **P0 先验同步**：在已有关联原理图的工程中，修改 PCB 前先运行 `sch_pcb_sync_guard.py`（退出码 `0` 方可直接改 PCB；若报 `IMPORT_CHANGES_REQUIRED` 且原理图 ERC=0，核对 Diff 后先 `importChanges(undefined, true)` 再动 PCB；若报 `DO_NOT_IMPORT_TO_PCB`，先回原理图修脱焊）。
   - **P1 先定尺子**：加载对应层数预设，执行 `rules_check.py --live --process process.json --save-config rules.json --json-out p1_rules.json`，通读输出的 **《P3 布线硬约束速查卡》**（锁定最小线宽、最严铜间距如双层 1oz `SMD Pad ↔ Track = 0.152mm/6mil`、过孔下限、全部已定义差分对与等长容差、铺铜热焊盘连接模式）；
   - **P2 冻孔零重叠布局**：`snapshot` 冻结机械孔 → 锁死板边接插件/固定件/带散热孔阵 QFN → 按“接口 → TVS 防护 → 电源/功率 → 模拟/传感器 → 数字 MCU → 去耦电容紧贴电源脚”分区，一律按**器件本体 + 外伸焊盘全包络**核距。
 - **怎么验证**：`rules_check.py` 退出码 `0`；`pcb_routing_guard.py check-overlaps` **0 重叠、0 焊盘叠压、0 出板框（PC-08）**；按需 `check-placement` 0 BLOCK；`verify-holes` PASS。
 - **不过怎么退**：重叠/越界/距离超限 → 调整布局重验，绝不带着重叠器件强行布线。
 
-### Phase 4｜全手动分优先级布线 → 泪滴与铺铜收口（P3）
+### Phase 4｜按约束规划布线与收尾（P3）
 
-- **先干什么**：旧板有劣质/自动布线残留须经用户确认并在 `snapshot` 护孔后清净；随后按优先级**全手动布线（永久严禁 `autoRouting`/`startAutoRouting`，`PC-09`）**。
-- **怎么干**：
-  1. **严格优先级**：① 开关电源换流环与大电流干线（按 `power-widths.json`）→ ② 模拟前端/传感器差分/晶振时钟（3W 隔离、下层完整参考地）→ ③ 差分对（按 P1 速查卡同步管控间距与等长）→ ④ 普通数字线（顶层为主，双层板底层仅作短跳线 `≤15mm` 防割地，换层就近补地孔）→ ⑤ **密板顶层孤立 SMD `GND` 焊盘主动就近打地孔（`PC-11`）**（被信号线围挡的去耦/IC 地脚主动扇出短直地线打独立合规 GND 过孔直下底层地平面，避开盘中孔）。
-  2. **离线预验算 + 4.1.128 原子写入顺序（`PC-10`）**：用 `hw_calc.py route-path` 或离线脚本先验算全部异网净距（留足 `≥ 最严间距 + 1.5 mil` 余量）、角度与差分长度；写入时严格遵循 **先建全部过孔（9 参 `create`）→ 再建顶/底层走线（触发增量连通图缝合）→ 迭代期不反复铺铜，定稿后统一 `pcb_teardrop.py add` 并一次性 `rebuildAllCopperRegions()`（PC-04/06/07）→ `save()`**。
-  3. **局改排障纪律**：删锁定线先解锁、多轮改线前重读坐标防共线合并（`PC-05`）；排 `Connection Error` 时知晓 DRC 按 MST 飞线输出**双端点**（会把已通底层的参考地孔一并列出），切忌误删正常地孔（`PC-11`）。
-- **怎么验证**：迭代期用 `--baseline` 增量复核；定稿后执行 Phase 5 全量七维收口。
-- **不过怎么退**：间距/差分/连通/锐角直角报错 → 局部外科手术微调几何并重铺铜（禁止放宽规则、禁止盲清全板）。
+- 参考 routing-priorities.md 评估机械、局部回路、时序、电源和敏感网络，参考 interface-constraints.md 列出需成对和需分组核时的网络。紧耦合约束可以并行求解，保留可调整通道。
+- 旧板先区分残铜、机械与热功能。目标区域内按授权调整，支持自主规划、离线搜索和经验证的补丁。PC-09 限定有问题的客户端接口。图元调用遇到 PC-10 的依赖时先建孔，再连接走线。
+- 按风险选择局部或全板检查。必要时多次重铺确认真实回流和支线功能，最终核对实际飞线、孔、网表、规则与持久化。导入验证和生产放行使用各自的证据。
 
 ### Phase 5｜一次快照七维交叉总验收 → 制造导出与本地封存（P4 / M1–M3 → G4 / G5）
 

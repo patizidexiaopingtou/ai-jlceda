@@ -2,6 +2,77 @@
 
 格式参考 Keep a Changelog；版本号遵循语义化版本。0.x 表示功能完整但尚未经过足够多真实工程与触发实测。
 
+## [0.51] — 2026-12-25
+
+- **多页原理图免切页离线审计、批量 BOM 归一化保 PCB 映射、空脚 NC 落盘与三段同步策略（`data/known-pitfalls.json` + `references/cli-runtime.md` + `references/api-map.md` + `references/library-selection.md` + `tests/run_tests.py`）**：
+  - 新增 **`SC-21`**：大工程多页原理图批量审计（悬空 `_NETLABEL_`/`NETFLAG` 与全板 BOM 核算）显式切至目标主原理图已知页面 UUID 并核验 `docInfo` 防多板 `getAllSchematicPagesInfo()[0]` 串板，使用 `sys_FileManager.getSchematicFile()` 一次性导出全页 `.epru` 与 `DEVICE` 源码包离线解析（规避逐页切签超时与 `getProjectFile()` 超 8MB 失败）；
+  - 新增 **`SC-22`**：批量原理图同参数/跨封装换料走 `Source remove(withWires:false)+add` 后，按页 `openDocument` + `waitForAllDocsConsistent` + 画布 `sch_PrimitiveComponent.modify(newId, { uniqueId: oldUid })` 100% 还原 `Unique ID` 保 PCB 映射不断，短补线走画布 `sch_PrimitiveWire.create` 自动吸附防 `SC-03`（补充 `SCH_SourcePin.getGeometry` 参数名 `primitiveId` 及实例覆写属性触发 `ATTRMATCHCODE` 说明）；
+  - 新增 **`SC-23`**：原理图空引脚批量打 NC 标记不使用不落盘的画布 `setState_NoConnected`，须取画布真实 `pinId` 后调用 `eda.sch_SourcePin.setNoConnect` 持久化；
+  - 新增 **`PC-20`**：已有 2 层板叠加器件标准化与 BOM 归一化时先离线将新焊盘叠加 `board.json` 仿真防定制 BGA 新增 NC 球撞死顶层走线，严格按「0 改焊盘批次 → 器件标准化单项 → 跨封装批次」三段独立同步 PCB，段尾 `save` + 严格 DRC 0 错误 + `snapshot-board` 收口，跨封装冲突区回读实测新焊盘尺寸与底层空带精算让位；
+  - 在 `references/api-map.md` 增补 `getSchematicFile` / `setNoConnect` 速查与黄金代码范例，在 `references/library-selection.md` 增补三段式 BOM 归一化规范，新增回归测试 **`V56A`**（406 → **407** 项全绿）并同步重生成 `docs/workflow.html`。
+
+## [0.50] — 2026-12-24
+
+- **板边连接器跨封装统一替换、多接口插拔间距统筹与布线衔接闭环（`data/known-pitfalls.json` + `references/cli-runtime.md` + `references/routing-priorities.md` + `tests/run_tests.py`）**：
+  - 新增 **`PC-19`**：沉淀原理图跨封装同款替换（优先复用工程库已验证器件、按引脚偏移与 `mirror/rotation` 算准锚点原位 `remove(withWires:false)+add`、回读引脚坐标与三参 ERC 零悬空后再同步进 PCB）、板边多接口公头包络与面板筋条间距统筹（齐平板边伸出量、通孔顶底层自然分面进线去冗余过孔）、写前目标文档 UUID 自动激活护栏、同层真实点-线段净距预检以及 `drc_check` + `check-routing --only-nets`（拦截主干衔接点 45° 锐角）+ `verify-frozen` 四重验收闭环；
+  - 新增回归测试 **`V55A`**（405 → **406** 项全绿）。
+
+## [0.49] — 2026-12-24
+
+- **禁铺区第一性原理独立裁决与两轮跳板缝合地孔闭环（`SKILL.md` + `references/power-rf-audit.md` + `references/cli-runtime.md` + `data/known-pitfalls.json`）**：
+  - 新增 **`PC-18`**：明确审查禁铺区不得盲从旧工程“已锁定”块，必须按实际电压/IPC-2221 间隙、PPTC 主散热路径（端头铜箔主导）、绝缘木桶原理（整网最短爬电距离）及天线形态（外接 IPEX 屏蔽模组与 50Ω 馈线须满铺参考地，仅板载辐射体全层禁铺）逐块独立判断；修正 `power-rf-audit.md` 中“保险丝本体”一刀切表述为“AC/高压一次侧熔断器”；
+  - 固化同批对外 1.5kV+ 隔离变压器双层 `MULTI` 对称中带禁铺（先清中带误打无走线纯缝合 `GND` 过孔，保护过高速线背靠背磁件对层参考地）+ 2kV 跨接阻容体下与网口金属屏蔽孔双层净空；
+  - 固化基于真实制造层（支持 `LPD/LPC` 与 `G36/G37`）的**两轮跳板缝合地孔**（首轮填单面空洞、次轮借新铺对层地铜填双层孤岛）与逐颗双面有效落铜实测验真（0 单面废孔）。
+
+## [0.48] — 2026-12-24
+
+- **接口屏蔽地局域包络与非隔离接口解绑规范（`references/power-rf-audit.md`）**：明确同外形带金属屏蔽壳的隔离接口（如以太网）与非隔离接口（如 RS485/传感）分置不同板边时，避免跨板拉长线强联外壳形成耦合天线；按隔离与机壳 PE 边界在原理图解绑非隔离外壳（就近多点接 `GND` 或独立局部 RC），将机壳地/屏蔽地收拢在隔离网口前后屏蔽穿孔构成低感抗局域闭环，并就近迁移共模汇总电容与单点跨接 RC（保留双外壳 BOM 兼容），同时为网口非隔离直流回流脚留出对层宽主地通道。
+- **平台实测避坑（`data/known-pitfalls.json` + `references/cli-runtime.md`）**：新增 **`SC-20`**（`sch_SourcePrimitiveComponent` 无 `getAll()` 且 `updateAttribute` 不改网名，切网旗走原位 `removeNetFlag + addNetFlag` 零 `$1N` 漂移；PCB 搬移旋转器件后布线前须回读焊盘真实坐标；核准 `pcb_PrimitiveVia.create` 孔径在前、外径在后）与 **`PC-17`**（焊盘改回 `GND` 或器件迁出后须同步清理原位失效 `PROHIBIT COPPER` 禁铺区防重铺反锁断连）。
+- **快照与禁铺检测加固（`scripts/pcb_routing_guard.py` + `tests/run_tests.py`）**：修复 `LIVE_BOARD_SNAPSHOT_JS` 两处 `pcb_PrimitivePour.getState_ComplexPolygon()` 未经 `getSource()` 解包直接返回对象的序列化隐患；新增全量 `prohibit_regions` 采集（兼容原 `regions` 仅含 `NO_FILLS=6` 不破坏泪滴脚本）及 `find_gnd_pads_in_prohibit_regions()` 离线校验；补充回归测试 **V53A–V53B**（402 → **404** 项全绿）。
+
+## [0.47] — 2026-12-23
+
+- 补充跨版本实测范围、供电支路与共用保护、射频匹配与天线选项、磁件及带电插座核对。新增改线后并联针脚与回流检查。
+
+## [0.46] — 2026-12-23
+
+- 按任务入口、约束层次和验证范围重组主文档。补充布局布线顺序、过孔选点、差分与等时、图框分页与模块化审图。
+- 新增带符号的时延窗口计算和编号差分候选识别。默认参数用于筛查，设计约束以实际接口和工艺为准。
+
+## [0.45] — 2026-12-23
+
+- 新增 compare_schematic_revisions，按位号对比引脚、网络、封装和 BOM 字段。补充电源符号继承与拼板设置持久化复核。
+
+- 补充多板改版、画布与工程源码差异、旧铜检查及飞线分页。工作方法可自选，单独判断制造放行。
+- 快照附带焊盘编号、孔形、金属化和铺铜外框。同步检查独立报告原生 ERC 错误，同位号多板无法消歧时不再猜测。
+
+## [0.44] — 2026-12-22（高速老线硬锁定与低速受控微调分级守卫 `verify-frozen --allow-low-speed-adjust` + 通用防坑 SC-19/PC-14..PC-16）
+
+### 通用硬件改版与射频/结构防坑升级
+
+- **`scripts/pcb_routing_guard.py` + `data/design-rules.json`**：
+  - 在 `data/design-rules.json` 新增通用高速网名特征库 `pcb.routing.high_speed_net_patterns`（覆盖时钟/晶振、DDR/SDRAM、USB/HDMI/MIPI/SATA/LVDS/PCIE、以太网 RMII/RGMII/MDIO/TX/RX、SDIO/eMMC/SPI/I2S/RF，零裸阈值）；
+  - 升级 `verify_frozen_board()` 与 CLI 子命令 `verify-frozen` 新增 **`--allow-low-speed-adjust`**：当旧板改版授权“高速老线绝对不动、普通低速老线可局部微调”时，命中高速特征的老线/老孔任何修改仍强制 `BLOCK`（`PCB.FROZEN.HIGH_SPEED_MODIFIED`），其余普通低速老线微调归入 `WARN`（`PCB.FROZEN.LOW_SPEED_ADJUSTED`）并列明清册。
+- **`data/known-pitfalls.json` + `SKILL.md` + `references/pcb-placement.md`**：
+  - 新增 **`SC-19`**（无板载天线的半孔无线/RF 模组严禁将 RF 馈点脚悬空 NC，须配齐匹配网络与 IPEX/SMA 天线座或明确焊盘）；
+  - 新增 **`PC-14`**（改版扩框须同步外扩全部板边/排母架空子板外设并保持双排母原精确间距）；
+  - 新增 **`PC-15`**（旧板删件后须主动清理通往已删焊盘的悬空死端残线 Dead-end Stubs）；
+  - 新增 **`PC-16`**（`pitch ≤ 0.5 mm` 密脚 IC 同步成束平行阶梯扇出 + 异形大通孔 `max(w, hole)` 与无网 `holes[]` 避障铁律 + 高速硬锁/低速受控微调策略）。
+- **`tests/run_tests.py`**：新增 **V49A–V49C**（385 → **388** 项全绿），验证 `verify-frozen --allow-low-speed-adjust` 对高速老线硬阻断与低速微调降级放行、CLI 退出码及 `SC-19 / PC-14..PC-16` 知识库一致性。
+
+## [0.43] — 2026-12-22（旧板增量改版冻结区守卫 `verify-frozen` + `sch_pcb_sync_guard --baseline-erc` 历史 NC 差分 + PowerShell UTF-8 BOM 兼容 + SC-18/PC-12/PC-13）
+
+### 复杂旧板增量改版核心守卫（轨道 B 保留已验证核心布线不动）
+
+- **`scripts/pcb_routing_guard.py`**：新增 `verify_frozen_board()` 与 CLI 子命令 **`verify-frozen`**（支持 `--baseline`、`--current`、`--mutable-nets`、`--mutable-comps`、`--pos-tol-mil`、`--json-out`），在旧板改版后逐一断言未涉及改动网络的既有器件坐标/所在层、既定铜走线（兼容同网同层共线自动合并）与既定过孔 100% 完好未遭误删或误移（检出 `PCB.FROZEN.COMP_DELETED` / `PCB.FROZEN.COMP_MOVED` / `PCB.FROZEN.LINE_MODIFIED` / `PCB.FROZEN.VIA_DELETED` 直接 `BLOCK`）。
+- **`scripts/sch_pcb_sync_guard.py`**：新增 **`--baseline-erc`** 参数支持轨道 B 旧板改版 ERC 差分——旧板原理图原本遗留的合法 NC 悬空脚自动降级为 `WARN(SYNC.SCH_HISTORICAL_FLOATING_ERC)` 不再误阻断为 `DO_NOT_IMPORT_TO_PCB`，任何新增脱焊悬空脚仍强制 `BLOCK`。
+- **`scripts/spec_check.py` + `scripts/sch_pcb_sync_guard.py`**：JSON 读取统一改为 `utf-8-sig`，彻底兼容 Windows PowerShell `Out-File -Encoding utf8` 产生的 UTF-8 BOM 文件，避免 `rules_check.py` 等脚本解析时报 `Unexpected UTF-8 BOM`。
+
+### 447 器件复杂大板实测避坑与文档/测试同步
+
+- **`data/known-pitfalls.json` + `SKILL.md` + `references/cli-runtime.md` + `references/pcb-placement.md`**：新增 **`SC-18`**（画布 `sch_PrimitiveWire.create` 拒斜线/共线重叠/<10mil 短段；改 `addIntoBom`/`otherProperty` 须走组件实例 `toAsync()+done()` 避开 `cmdKey` 解构异常）、**`PC-12`**（旧板增量改版须做 Frozen-Copper-Aware 避冻结 Top 走线布局、清理搬家网络须删 `Line+Via+Fill(旧泪滴)+Arc` 四件套、并用 `verify-frozen` 验收）、**`PC-13`**（`board.json` 离线预检/避障布线须读 `line['w']`/`via['dia']` 并纳入全板 `Fill/Region/Arc/Polyline` 实心铜块障碍）。
+- **`tests/run_tests.py`**：新增 **V48A–V48E**，覆盖 `verify-frozen` 全绿/共线合并兼容/误移器件/误删冻线/误删冻孔阻断、`sch_pcb_sync_guard --baseline-erc` 历史 NC 降级与新增悬空拦截、`spec_check.load_json` UTF-8 BOM 兼容以及 `SC-18 / PC-12 / PC-13` 知识库一致性。
+
 ## [0.42] — 2026-12-18（资深硬件工程师实战流重构 + 器件全包络防重叠 `check-overlaps` + 永久禁自动布线红线 + P1 尺子速查卡 + 七维一键守卫 `audit-all` + PC-08..11）
 
 ### 资深硬件工程师作业流重构（先干什么 → 怎么干 → 怎么验 → 不过怎么退）
