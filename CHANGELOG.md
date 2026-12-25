@@ -2,6 +2,30 @@
 
 格式参考 Keep a Changelog；版本号遵循语义化版本。0.x 表示功能完整但尚未经过足够多真实工程与触发实测。
 
+## [0.53] — 2026-12-26
+
+- **大板制造核查 100× 级算法提速（`scripts/bom_cpl_guard.py` + `scripts/gerber_guard.py`）**：
+  - `bom_cpl_guard.board_from_gerber()` 改为仅解析板框层（`outline`）提取尺寸与坐标范围，避免为取板框重复触发全板阻焊桥/丝印/孔环计算（447 器件大板耗时由 ~150s 降至 <0.05s）；
+  - `gerber_guard.py` 对 `_check_mask_bridge`（按 X 排序精确 Sweep-line 剪枝）、`_check_silk_to_pad`（预计算外接框 + `bisect` 二分滑窗 + 重叠下界早停）与 `_check_annular`（空间桶哈希匹配同心焊盘 + 孔距 Sweep-line）完成纯标准库无损加速，数学结果 100% 等价。
+- **高危擦边焊盘自动检出与器件重叠清晰分层（`data/design-rules.json` + `scripts/pcb_routing_guard.py`）**：
+  - 新增 `PCB.ROUTE.PAD_GRAZING`（配置化规则 `check_pad_grazing` / `pad_grazing_severity` / `pad_grazing_min_depth_mil`，零裸阈值）：精确检出走线中心线落在同网 SMD 焊盘边缘之外、仅靠半线宽擦边搭接且无其他主线进盘的虚连高危项（自动排除铺铜层及已有主线进盘的焊盘）；
+  - `check_component_overlaps` 新增 `body_envelope_overlap_count` 并将致命焊盘直接叠压（`pad_overlap=True`）置顶优先排序，命令行摘要明确区分致命焊盘叠压、本体丝印包络重叠与板边出框。
+- **多代理增量复检防误判规范与回归测试（`references/verification-ledger.md` + `tests/run_tests.py`）**：
+  - 在 `references/verification-ledger.md` 新增多代理/外部模型复检交叉核验纪律（缺陷清单仅作候选线索，动图/删线前须基于实时 `board.json` 与网表复核，拦截器件误认与必要短桥线误删）；
+  - 新增回归测试 **`V58A`–`V58D`**（411 → **415** 项全绿）并同步重生成 `docs/workflow.html`。
+
+## [0.52] — 2026-12-25
+
+- **制造守卫与布线守卫三项实战加固（`scripts/gerber_parse.py` + `scripts/bom_cpl_guard.py` + `scripts/pcb_routing_guard.py`）**：
+  - **`gerber_parse.py` 支持 `Oval` aperture 宏**：新增 `_p_oval` 注册至 `SHAPE_PARSERS["Oval"]`，精确解析 EasyEDA Pro v4.1+ 旋转椭圆焊盘宏（`%AMOval*1,1,$1,$2,$3*1,1,$1,$4,$5*20,1,$1,$2,$3,$4,$5,0*%`），消除 `GB.APERTURE.UNKNOWN: ['Oval']` 假告警并将旋转椭圆焊盘真实纳入阻焊桥、丝印与铜到板边几何核查；
+  - **`bom_cpl_guard.py` 支持 DNP 裸焊盘同步清洗与 `--json-out`**：`normalize` 新增显式 `--filter-cpl-by-bom`（按已验 BOM 位号集过滤 EDA 导出 CPL 中残留的 `addIntoBom=false` / `NC(DNP)` 裸焊盘行并打印 `dropped_not_in_bom` 清册）；`check` 新增 `--json-out` / `--overwrite` 落盘，并在 `X.BOM_CPL.SET` 阻断消息中自动识别疑似 `NC/DNP` 差集并给出清洗命令指引（不放松硬门禁）；
+  - **`pcb_routing_guard.py` 消除焊盘铜皮内端点假残桩误报**：`check_routing_angles` 中 `PCB.ROUTE.DANGLING_STUB` 补齐真实旋转焊盘铜皮包络判据 `_is_inside_pad_copper()`，大焊盘及跨封装外扩焊盘内部的合法走线端点不再误报为开路天线残桩，盘外悬空残线仍严格拦截 `BLOCK`。
+- **实测避坑与参考文档完善（`data/known-pitfalls.json` + `references/cli-runtime.md` + `references/gerber-export.md` + `references/bom-cpl.md` + `tests/run_tests.py`）**：
+  - 新增 **`SC-24`**（同符号跨封装换料禁用保留旧封装的 `replace`，须走 `SC-22` `remove+add` 还原 `Unique ID` 并回读 `getState_Footprint().name` 验真；合法 `NC` 绑带/预留件规范设 `NC(DNP)` + `addIntoBom=false` 并配合 `--filter-cpl-by-bom` 清洗 CPL）；
+  - 新增 **`PC-21`**（跨封装焊盘外扩的 ±150~200 mil 空间裁剪离线全障碍精算、同网钻孔防 `VIA_IN_SMD_PAD` 盘中孔、接驳竖段截短防残桩、共线顶/底层过孔沿原 45° 线滑移及中心线入盘深度防擦边焊盘）；
+  - 新增 **`BR-07`**（二进制 ZIP 备份严禁 `file.text()` 须走 `arrayBuffer()`+Base64+`zipfile.testzip()`；大板复合同步拆分多段 `exec` 防 180s 超时，超时后禁盲目重放写脚本须先只读探针回读状态）；
+  - 新增回归测试 **`V57A`–`V57D`** 并同步重生成 `docs/workflow.html`。
+
 ## [0.51] — 2026-12-25
 
 - **多页原理图免切页离线审计、批量 BOM 归一化保 PCB 映射、空脚 NC 落盘与三段同步策略（`data/known-pitfalls.json` + `references/cli-runtime.md` + `references/api-map.md` + `references/library-selection.md` + `tests/run_tests.py`）**：

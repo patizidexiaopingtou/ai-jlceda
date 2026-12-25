@@ -97,12 +97,24 @@ def _p_roundrect(params, scale):
             "h": (2 * max(abs(parts[2]), abs(parts[4])) + lw) * scale}
 
 
+def _p_oval(params, scale):
+    """EasyEDA v4.1+ 旋转椭圆宏：%AMOval*1,1,$1,$2,$3*1,1,$1,$4,$5*20,1,$1,$2,$3,$4,$5,0*%
+    $1 为端圆直径/线宽，($2,$3) 与 ($4,$5) 为两端圆心，外接框 = 2*max(|端心|)+直径。"""
+    parts = [float(x) for x in params.split("X")]
+    if len(parts) < 5:
+        raise ValueError("Oval 参数不足 5 个")
+    dia = parts[0]
+    return {"w": (2 * max(abs(parts[1]), abs(parts[3])) + dia) * scale,
+            "h": (2 * max(abs(parts[2]), abs(parts[4])) + dia) * scale}
+
+
 SHAPE_PARSERS = {
     "C": _p_circle,
     "R": _p_rect,
     "O": _p_rect,
     "Rect": _p_rect,
     "RoundRect": _p_roundrect,
+    "Oval": _p_oval,
 }
 
 

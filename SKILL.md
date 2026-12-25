@@ -4,7 +4,7 @@ description: 嘉立创 EDA 专业版硬件工程与电路设计。当需要绘�
 license: MIT
 compatibility: Python>=3.8 (stdlib only). Offline calculators, chip/schematic/PCB guards need nothing else; EDA-connected scripts use ONLY the built-in CLI of JLCEDA/EasyEDA Pro >=4.1.70 (no Node, no extension, no gateway/Bridge).
 metadata:
-  version: "0.51"
+  version: "0.53"
   status: beta
   data_site: jlc.com
   data_retrieved: "2026-10-30"

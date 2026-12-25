@@ -1146,10 +1146,16 @@ def check_routing_angles(data, cfg, exempt_nets=None, allow_right_angle=False):
         pad_exit_sev = "WARN"
     pad_exit_off_ratio = float(cfg["pad_exit_center_offset_ratio"])
     pad_exit_min_len = float(cfg["pad_exit_min_len_mil"]) / coord_to_mil
+    check_pad_grazing = bool(cfg.get("check_pad_grazing", True))
+    pad_grazing_sev = str(cfg.get("pad_grazing_severity") or "WARN").upper()
+    if pad_grazing_sev not in ("BLOCK", "WARN"):
+        pad_grazing_sev = "WARN"
+    pad_grazing_min_depth = float(cfg.get("pad_grazing_min_depth_mil") or 0) / coord_to_mil
     raw_stub_max = cfg.get("pad_micro_stub_max_len_mil")
     stub_max = (float(raw_stub_max) / coord_to_mil) if _is_num(raw_stub_max) else None
 
     pad_pts = []
+    pad_copper_boxes = []  # (px, py, hw_coord, hh_coord, cos_r, sin_r, pl, pnet) — 用于 DANGLING_STUB 识别埋入大焊盘/外扩焊盘内部的合法端点
     th_pad_targets = []  # (px, py, pnet, outer_mm)
     smd_pad_targets = []  # (px, py, pl, pnet, pw_mm, ph_mm)
     smd_pad_boxes = []  # (px, py, half_w_mm, half_h_mm, layer, net, pw_mm, ph_mm)
@@ -1167,6 +1173,12 @@ def check_routing_angles(data, cfg, exempt_nets=None, allow_right_angle=False):
                 pw_mm, ph_mm = float(p["width_mil"]) * 0.0254, float(p["height_mil"]) * 0.0254
             elif _is_num(p.get("w")) and _is_num(p.get("h")):
                 pw_mm, ph_mm = float(p["w"]) * coord_to_mm, float(p["h"]) * coord_to_mm
+            if pw_mm is not None and ph_mm is not None and pw_mm > 0 and ph_mm > 0:
+                rot_rad = math.radians(float(p.get("rotation") or 0))
+                pad_copper_boxes.append((
+                    px, py, (pw_mm / coord_to_mm) / 2, (ph_mm / coord_to_mm) / 2,
+                    math.cos(rot_rad), math.sin(rot_rad), 12 if is_th else pl, pnet,
+                ))
             if is_th and pw_mm is not None and ph_mm is not None and pw_mm > 0.0 and ph_mm > 0.0:
                 th_pad_targets.append((px, py, pnet or "", min(pw_mm, ph_mm)))
             if pnet and _is_gnd_net(pnet) and is_th:
@@ -1382,6 +1394,21 @@ def check_routing_angles(data, cfg, exempt_nets=None, allow_right_angle=False):
                 for px, py, pl, pn in pad_pts
             )
 
+        def _is_inside_pad_copper(px0, py0):
+            """端点已落入同网同层/通孔焊盘真实铜皮包络内（如大焊盘或跨封装放大焊盘），不属盘外开路残桩。"""
+            for px, py, hw_c, hh_c, cr, sr, pl, pn in pad_copper_boxes:
+                if (pl is not None and pl not in (layer, 12)) or (pn is not None and pn != net):
+                    continue
+                dx, dy = px0 - px, py0 - py
+                # 快速外接圆预过滤
+                if dx * dx + dy * dy > (hw_c + hh_c + snap_tol) ** 2:
+                    continue
+                lx = dx * cr + dy * sr
+                ly = -dx * sr + dy * cr
+                if abs(lx) <= hw_c + snap_tol and abs(ly) <= hh_c + snap_tol:
+                    return True
+            return False
+
         def _is_on_via(px0, py0):
             return any(
                 math.hypot(px0 - vx, py0 - vy) <= snap_tol and (vn is None or vn == net)
@@ -1447,7 +1474,7 @@ def check_routing_angles(data, cfg, exempt_nets=None, allow_right_angle=False):
                 if len(edges) != 1:
                     continue
                 nx, ny = nodes[ni]
-                if _is_on_pad(nx, ny) or _is_on_via(nx, ny) or _is_on_arc_ep(nx, ny):
+                if _is_on_pad(nx, ny) or _is_inside_pad_copper(nx, ny) or _is_on_via(nx, ny) or _is_on_arc_ep(nx, ny):
                     continue
                 _o, tid_s, vx_s, vy_s = edges[0]
                 _emit(dangling_sev, {
@@ -1815,6 +1842,109 @@ def check_routing_angles(data, cfg, exempt_nets=None, allow_right_angle=False):
                         })
                         break
 
+    # 擦边焊盘检测（Grazing Pad Entry）：走线中心线落在同网 SMD 焊盘边缘外、仅靠半线宽擦边搭接（无任何主线进盘）
+    if check_pad_grazing and pad_copper_boxes:
+        def _seg_local_rect_dist(ax, ay, bx, by, hw, hh):
+            """局部坐标系中线段到轴对齐矩形 [-hw,hw]x[-hh,hh] 的最短距离（0 表示中心线已进入/相交焊盘内）。"""
+            def _pt_d(qx, qy):
+                return math.hypot(max(abs(qx) - hw, 0), max(abs(qy) - hh, 0))
+            best = min(_pt_d(ax, ay), _pt_d(bx, by))
+            if best == 0:
+                return 0
+            dx, dy = bx - ax, by - ay
+            l2 = dx * dx + dy * dy
+            ts = []
+            if dx != 0:
+                for ex in (-hw, hw):
+                    t = (ex - ax) / dx
+                    if 0 < t < 1:
+                        ts.append(t)
+            if dy != 0:
+                for ey in (-hh, hh):
+                    t = (ey - ay) / dy
+                    if 0 < t < 1:
+                        ts.append(t)
+            if l2 > 0:
+                for cx in (-hw, hw):
+                    for cy in (-hh, hh):
+                        t = ((cx - ax) * dx + (cy - ay) * dy) / l2
+                        if 0 < t < 1:
+                            ts.append(t)
+            for t in ts:
+                d = _pt_d(ax + t * dx, ay + t * dy)
+                if d < best:
+                    best = d
+                    if best == 0:
+                        return 0
+            return best
+
+        tracks_by_nl = defaultdict(list)
+        for t in tracks:
+            if not isinstance(t, dict) or not isinstance(t.get("layer"), int):
+                continue
+            vals = (t.get("x1"), t.get("y1"), t.get("x2"), t.get("y2"))
+            if not all(_is_num(v) for v in vals):
+                continue
+            tw = None
+            if _is_num(t.get("w")) and float(t["w"]) > 0:
+                tw = float(t["w"])
+            elif _is_num(t.get("width_mm")) and float(t["width_mm"]) > 0:
+                tw = float(t["width_mm"]) / coord_to_mm
+            elif _is_num(t.get("width_mil")) and float(t["width_mil"]) > 0:
+                tw = float(t["width_mil"]) / coord_to_mil
+            if tw is None:
+                continue
+            tnet = str(t.get("net") or "").strip()
+            if not tnet:
+                continue
+            tracks_by_nl[(tnet, int(t["layer"]))].append((
+                str(t.get("id") or ""), float(vals[0]), float(vals[1]), float(vals[2]), float(vals[3]), tw / 2,
+            ))
+
+        seen_grazing = set()
+        for px, py, hw_c, hh_c, cr, sr, pl, pnet in pad_copper_boxes:
+            if pl not in (1, 2) or not pnet or (pnet, pl) in pour_set:
+                continue
+            cand_tracks = tracks_by_nl.get((pnet, pl))
+            if not cand_tracks:
+                continue
+            pad_r = math.hypot(hw_c, hh_c)
+            has_center_entry = False
+            best_graze = None  # (d_edge, tid, half_w)
+            for tid, x1, y1, x2, y2, half_w in cand_tracks:
+                # 快速外接框预过滤
+                lim = pad_r + half_w + snap_tol
+                if max(x1, x2) < px - lim or min(x1, x2) > px + lim or max(y1, y2) < py - lim or min(y1, y2) > py + lim:
+                    continue
+                ax = (x1 - px) * cr + (y1 - py) * sr
+                ay = -(x1 - px) * sr + (y1 - py) * cr
+                bx = (x2 - px) * cr + (y2 - py) * sr
+                by = -(x2 - px) * sr + (y2 - py) * cr
+                d_edge = _seg_local_rect_dist(ax, ay, bx, by, hw_c, hh_c)
+                if d_edge <= max(0, -pad_grazing_min_depth):
+                    has_center_entry = True
+                    break
+                if d_edge <= half_w + snap_tol:
+                    if best_graze is None or d_edge < best_graze[0]:
+                        best_graze = (d_edge, tid, half_w)
+            if (not has_center_entry) and best_graze is not None:
+                d_edge, tid, half_w = best_graze
+                gkey = (pnet, pl, round(px, 1), round(py, 1))
+                if gkey not in seen_grazing:
+                    seen_grazing.add(gkey)
+                    _emit(pad_grazing_sev, {
+                        "code": "PCB.ROUTE.PAD_GRAZING",
+                        "net": pnet,
+                        "layer": pl,
+                        "track_id": tid,
+                        "track_ids": [tid],
+                        "x": round(px, 2),
+                        "y": round(py, 2),
+                        "centerline_outside_mil": round(d_edge * coord_to_mil, 2),
+                        "centerline_outside_mm": round(d_edge * coord_to_mm, 3),
+                        "trace_width_mil": round(half_w * 2 * coord_to_mil, 2),
+                    })
+
     all_findings = violations + warnings
     acute_cnt = sum(1 for v in violations if v["code"] == "PCB.ROUTE.ACUTE_ANGLE")
     right_cnt = sum(1 for v in all_findings if v["code"] == "PCB.ROUTE.RIGHT_ANGLE")
@@ -1827,6 +1957,7 @@ def check_routing_angles(data, cfg, exempt_nets=None, allow_right_angle=False):
     conc_via_cnt = sum(1 for v in all_findings if v["code"] == "PCB.ROUTE.CONCENTRIC_VIA")
     via_smd_cnt = sum(1 for v in all_findings if v["code"] == "PCB.ROUTE.VIA_IN_SMD_PAD")
     pad_exit_cnt = sum(1 for v in all_findings if v["code"] == "PCB.ROUTE.PAD_CORNER_EXIT")
+    pad_grazing_cnt = sum(1 for v in all_findings if v["code"] == "PCB.ROUTE.PAD_GRAZING")
     stub_cnt = sum(1 for v in all_findings if v.get("hint") == "pad_micro_stub")
     overall = "BLOCK" if violations else ("PASS_WITH_WARN" if warnings else "PASS")
     return {
@@ -1843,6 +1974,7 @@ def check_routing_angles(data, cfg, exempt_nets=None, allow_right_angle=False):
         "concentric_via_count": conc_via_cnt,
         "via_in_smd_pad_count": via_smd_cnt,
         "pad_corner_exit_count": pad_exit_cnt,
+        "pad_grazing_count": pad_grazing_cnt,
         "teardrop_candidate_count": len(teardrop_candidates),
         "pad_micro_stub_count": stub_cnt,
         "acute_angle_max_deg": acute_max,
@@ -1903,6 +2035,7 @@ def filter_routing_report_by_nets(rep, only_nets):
     out["concentric_via_count"] = sum(1 for x in all_f if x.get("code") == "PCB.ROUTE.CONCENTRIC_VIA")
     out["via_in_smd_pad_count"] = sum(1 for x in all_f if x.get("code") == "PCB.ROUTE.VIA_IN_SMD_PAD")
     out["pad_corner_exit_count"] = sum(1 for x in all_f if x.get("code") == "PCB.ROUTE.PAD_CORNER_EXIT")
+    out["pad_grazing_count"] = sum(1 for x in all_f if x.get("code") == "PCB.ROUTE.PAD_GRAZING")
     out["pad_micro_stub_count"] = sum(1 for x in all_f if x.get("hint") == "pad_micro_stub")
     out["overall"] = "BLOCK" if v_keep else ("PASS_WITH_WARN" if w_keep else "PASS")
     return out
@@ -2428,6 +2561,9 @@ def check_component_overlaps(comp_data, pcfg=None):
                     "detail": f"器件 {a['ref']} 全包络距板边仅 {margin:.2f}mm < {edge_warn:.2f}mm（若非贴边接插件请内缩防铣边伤件）",
                 })
 
+    # 致命焊盘叠压优先排前，便于审阅区分真实短路与丝印/外框紧贴
+    violations.sort(key=lambda v: (0 if v.get("pad_overlap") else (1 if v.get("code") == "PCB.PLACE.COMPONENT_OVERLAP" else 2)))
+    body_overlap_cnt = overlap_cnt - pad_overlap_cnt
     overall = "BLOCK" if violations else ("PASS_WITH_WARN" if warnings else "PASS")
     return {
         "overall": overall,
@@ -2435,6 +2571,7 @@ def check_component_overlaps(comp_data, pcfg=None):
         "missing_bbox_count": len(missing_bbox),
         "overlap_count": overlap_cnt,
         "pad_overlap_count": pad_overlap_cnt,
+        "body_envelope_overlap_count": body_overlap_cnt,
         "out_of_board_count": out_cnt,
         "min_clearance_mm": round(min_gap_mm, 3) if min_gap_mm is not None else None,
         "violation_count": len(violations),
@@ -3545,7 +3682,11 @@ def main(argv=None):
                 for w in rep["warnings"][:15]:
                     print(f"  - [WARN][{w['code']}] {w['detail']}")
                 return 0
-            print(f"BLOCK 检出器件全包络重叠 {rep['overlap_count']} 对（其中焊盘直接叠压 {rep['pad_overlap_count']} 对）、出板框 {rep['out_of_board_count']} 颗")
+            print(
+                f"BLOCK 检出器件全包络重叠 {rep['overlap_count']} 对"
+                f"（致命焊盘直接叠压 {rep['pad_overlap_count']} 对 / 本体丝印包络重叠 {rep.get('body_envelope_overlap_count', rep['overlap_count'] - rep['pad_overlap_count'])} 对）、"
+                f"板边出框 {rep['out_of_board_count']} 颗"
+            )
             for v in rep["violations"][:25]:
                 print(f"  - [{v['code']}] {v['detail']}")
             for w in rep["warnings"][:10]:
@@ -3764,6 +3905,12 @@ def main(argv=None):
                 return (
                     f"  - {prefix}[{code}] 网络 {net_s}｜层 {it['layer']}｜({it['x']},{it['y']}) 普通过孔落入贴片焊盘 {it.get('pad_size_mm')}mm 开窗"
                     f"（防回流焊吸锡虚焊；阻焊盖油≠盘中孔树脂塞孔盖帽）"
+                )
+            if code == "PCB.ROUTE.PAD_GRAZING":
+                return (
+                    f"  - {prefix}[{code}] 网络 {net_s}｜层 {it['layer']}｜图元 {it.get('track_id', '')}"
+                    f"｜焊盘 ({it['x']},{it['y']}) 擦边接入：走线中心线在焊盘外沿外 {it['centerline_outside_mil']}mil"
+                    f"（线宽 {it['trace_width_mil']}mil，无主线进盘，存在阻焊偏位/虚连隐患，请拉入焊盘中心）"
                 )
             if code == "PCB.ROUTE.PAD_CORNER_EXIT":
                 sugg = f"（建议沿轴向先居中直出 ≥{it['suggested_axial_exit_mm']}mm 后再转 45°）" if it.get("suggested_axial_exit_mm") else ""

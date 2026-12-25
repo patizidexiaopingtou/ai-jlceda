@@ -14,6 +14,7 @@
 退出 0 不代表板子能生产，也不代表电路正确。
 """
 import argparse
+import bisect
 import json
 import math
 import re
@@ -309,19 +310,52 @@ def _check_annular(ctx):
                 return min(f[4], f[5])  # 矩形/椭圆焊盘由短边决定是否破环
             return None
 
+        # 为每层铜焊盘建空间桶哈希（桶宽 = max(2, ceil(_PAD_MATCH_MM*2))），查询同心焊盘从 O(V*P) 降至 O(V)
+        cell = max(2, int(math.ceil(_PAD_MATCH_MM * 2)))
+        cu_grids = []
+        for flashes in cu_layers:
+            gmap = {}
+            for f in flashes:
+                key = (int(math.floor(f[0] / cell)), int(math.floor(f[1] / cell)))
+                gmap.setdefault(key, []).append(f)
+            cu_grids.append(gmap)
+
         def _min_layer_outer(x, y):
             outers = []
-            for flashes in cu_layers:
+            cx, cy = int(math.floor(x / cell)), int(math.floor(y / cell))
+            for gmap in cu_grids:
                 best = None
-                for f in flashes:
-                    dd = math.hypot(f[0] - x, f[1] - y)
-                    if best is None or dd < best[0]:
-                        best = (dd, f)
+                for gx in (cx - 1, cx, cx + 1):
+                    for gy in (cy - 1, cy, cy + 1):
+                        for f in gmap.get((gx, gy), ()):
+                            dd = math.hypot(f[0] - x, f[1] - y)
+                            if best is None or dd < best[0]:
+                                best = (dd, f)
                 if best and best[0] <= _PAD_MATCH_MM:
                     o = _pad_outer(best[1])
                     if o is not None:
                         outers.append(o)
             return min(outers) if outers else None
+
+        def _min_hole_edge_gap(pts):
+            """按 X 排序 + Sweep-line 剪枝求两两孔边最小间隙（与全量遍历数学等价，大板 O(N log N)）。"""
+            if len(pts) < 2:
+                return None
+            ordered = sorted((x * drl_scale, y * drl_scale, d) for x, y, d in pts)
+            max_d = max(p[2] for p in ordered)
+            best_g = None
+            n_pts = len(ordered)
+            for i in range(n_pts):
+                x1, y1, d1 = ordered[i]
+                for j in range(i + 1, n_pts):
+                    x2, y2, d2 = ordered[j]
+                    dx = x2 - x1
+                    if best_g is not None and dx - max_d >= best_g:
+                        break
+                    g = math.hypot(dx, y2 - y1) - (d1 + d2) / 2
+                    if best_g is None or g < best_g:
+                        best_g = g
+            return best_g
 
         via_diff, th_ring, miss_via, miss_th = [], [], 0, 0
         via_outers = []
@@ -350,23 +384,13 @@ def _check_annular(ctx):
         if via_outers:
             meas["min_via_outer"] = round(min(via_outers), 4)
         # 孔边到孔边间隙：两孔中心距 - 两半径之和（负值=孔重叠）
-        via_gaps = []
-        for i in range(len(via_pts)):
-            x1, y1, d1 = via_pts[i]
-            for j in range(i + 1, len(via_pts)):
-                x2, y2, d2 = via_pts[j]
-                via_gaps.append(math.hypot((x1 - x2) * drl_scale, (y1 - y2) * drl_scale) - (d1 + d2) / 2)
-        if via_gaps:
-            meas["min_via_hole_edge_gap"] = round(min(via_gaps), 4)
+        min_vg = _min_hole_edge_gap(via_pts)
+        if min_vg is not None:
+            meas["min_via_hole_edge_gap"] = round(min_vg, 4)
         # 插件孔孔边到孔边间隙（与过孔同构）：两孔中心距 - 两半径之和（负值=孔重叠）
-        th_gaps = []
-        for i in range(len(th_pts)):
-            x1, y1, d1 = th_pts[i]
-            for j in range(i + 1, len(th_pts)):
-                x2, y2, d2 = th_pts[j]
-                th_gaps.append(math.hypot((x1 - x2) * drl_scale, (y1 - y2) * drl_scale) - (d1 + d2) / 2)
-        if th_gaps:
-            meas["min_th_hole_gap"] = round(min(th_gaps), 4)
+        min_tg = _min_hole_edge_gap(th_pts)
+        if min_tg is not None:
+            meas["min_th_hole_gap"] = round(min_tg, 4)
         if th_ring:
             meas["min_th_annular"] = round(min(th_ring), 4)
         elif miss_th:
@@ -383,11 +407,28 @@ def _check_mask_bridge(ctx):
     for n, (_k, g) in parsed.items():
         if _k != "mask":
             continue
-        boxes = [f for f in g["flash_pts"] if "via" not in (f[6] or "").lower()]
-        for i in range(len(boxes)):
-            for j in range(i + 1, len(boxes)):
-                gap = _flash_gap(boxes[i], boxes[j])
-                if gap <= 0.0:
+        # 按外接框 x0 升序排序做精确 Sweep-line 剪枝（数学结果与 O(N^2) 100% 等价）
+        ordered = []
+        for f in g["flash_pts"]:
+            if "via" in (f[6] or "").lower():
+                continue
+            bx = _flash_bbox(f)
+            ordered.append((bx[0], bx[1], bx[2], bx[3], f))
+        ordered.sort(key=lambda it: it[0])
+        n_b = len(ordered)
+        for i in range(n_b):
+            ax0, ay0, ax1, ay1, fa = ordered[i]
+            for j in range(i + 1, n_b):
+                bx0, by0, bx1, by1, fb = ordered[j]
+                dx = bx0 - ax1
+                # dx > 0 时必不可能重合(gap<=0)，若 dx >= 当前最小正间距则后续所有 j 必更大，精确 break
+                if dx > 0 and pos_gap is not None and dx >= pos_gap:
+                    break
+                dy = max(0, by0 - ay1, ay0 - by1)
+                if dy > 0 and pos_gap is not None and dy >= pos_gap:
+                    continue
+                gap = _flash_gap(fa, fb)
+                if gap <= 0:
                     merged_pairs += 1
                 elif pos_gap is None or gap < pos_gap:
                     pos_gap, pos_where = gap, n
@@ -398,16 +439,31 @@ def _check_mask_bridge(ctx):
     for n, (_k, g) in parsed.items():
         if _k != "copper" or _is_neg_copper(n, g):
             continue
-        pads = [f for f in g["flash_pts"] if "via" not in (f[6] or "").lower()]
-        for i in range(len(pads)):
-            for j in range(i + 1, len(pads)):
-                gcu = _flash_gap(pads[i], pads[j])
-                if gcu > 0.0 and (cu_pad_gap is None or gcu < cu_pad_gap):
+        ordered = []
+        for f in g["flash_pts"]:
+            if "via" in (f[6] or "").lower():
+                continue
+            bx = _flash_bbox(f)
+            ordered.append((bx[0], bx[1], bx[2], bx[3], f))
+        ordered.sort(key=lambda it: it[0])
+        n_p = len(ordered)
+        for i in range(n_p):
+            ax0, ay0, ax1, ay1, fa = ordered[i]
+            for j in range(i + 1, n_p):
+                bx0, by0, bx1, by1, fb = ordered[j]
+                dx = bx0 - ax1
+                if cu_pad_gap is not None and dx >= cu_pad_gap:
+                    break
+                dy = max(0, by0 - ay1, ay0 - by1)
+                if cu_pad_gap is not None and dy >= cu_pad_gap:
+                    continue
+                gcu = _flash_gap(fa, fb)
+                if gcu > 0 and (cu_pad_gap is None or gcu < cu_pad_gap):
                     cu_pad_gap = gcu
     if mask_gap is not None:
         # 若全部相邻开窗存在刻意重叠连窗（如屏蔽脚/并联焊盘），保留独立开窗最小阻焊桥并显式提示连窗数量
-        eff_gap = pos_gap if (mask_gap <= 0.0 and pos_gap is not None) else mask_gap
-        eff_where = pos_where if (mask_gap <= 0.0 and pos_gap is not None) else mask_where
+        eff_gap = pos_gap if (mask_gap <= 0 and pos_gap is not None) else mask_gap
+        eff_where = pos_where if (mask_gap <= 0 and pos_gap is not None) else mask_where
         meas["min_mask_bridge"] = round(eff_gap, 4)
         if merged_pairs:
             notes.append(
@@ -447,23 +503,47 @@ def _check_silk_to_pad(ctx):
                  for n, (_k, g) in parsed.items() if _k == "silk"
                  for i, s in enumerate(g["segments"])]
     if silk_segs and (mask_by_side["top"] or mask_by_side["bottom"]):
+        # 预计算每面阻焊开窗外接框并按 x0 排序 + 记录最大宽度，支持二分滑窗精确剪枝
+        indexed = {}
+        for side_k in ("top", "bottom", "both"):
+            raw_m = (mask_by_side["top"] + mask_by_side["bottom"]) if side_k == "both" else mask_by_side[side_k]
+            arr = []
+            max_w = 0
+            for f in raw_m:
+                bx = _flash_bbox(f)
+                w_bx = bx[2] - bx[0]
+                if w_bx > max_w:
+                    max_w = w_bx
+                arr.append((bx[0], bx, f))
+            arr.sort(key=lambda it: it[0])
+            indexed[side_k] = ([it[0] for it in arr], arr, max_w)
+
         sbest, swhere = None, None
         for sn, side, (a, b), w in silk_segs:
-            masks = mask_by_side["top"] + mask_by_side["bottom"] if side == "both" else mask_by_side[side]
-            if not masks:
+            if sbest is not None and sbest <= 0:
+                break  # 已检出重叠下界 0，提前结束
+            xs_m, arr_m, max_w = indexed[side]
+            if not arr_m:
                 continue
-            half = (w / 2) if w else 0.0
+            half = (w / 2) if w else 0
             sb = (min(a[0], b[0]) - half, min(a[1], b[1]) - half,
                   max(a[0], b[0]) + half, max(a[1], b[1]) + half)
-            for f in masks:
-                # 粗筛：外接框间距已大于当前最优则跳过精确计算
-                if sbest is not None and _bbox_gap(sb, _flash_bbox(f)) >= sbest:
+            if sbest is not None:
+                lo = bisect.bisect_left(xs_m, sb[0] - sbest - max_w)
+                hi = bisect.bisect_right(xs_m, sb[2] + sbest)
+            else:
+                lo, hi = 0, len(arr_m)
+            for k in range(lo, hi):
+                _x0, bx, f = arr_m[k]
+                if sbest is not None and _bbox_gap(sb, bx) >= sbest:
                     continue
                 d = _seg_flash_gap(a, b, half, f)
                 if sbest is None or d < sbest:
                     sbest, swhere = d, (sn, f[6] if len(f) > 6 else "?")
+                    if sbest <= 0:
+                        break
         if sbest is not None:
-            meas["min_silk_to_pad"] = round(max(sbest, 0.0), 4)
+            meas["min_silk_to_pad"] = round(max(sbest, 0), 4)
             if sbest <= 0:
                 notes.append(f"丝印与阻焊开窗重叠（见 {swhere[0]} ↔ {swhere[1]}）：工厂会掏空该处丝印，位号/极性可能丢失")
 

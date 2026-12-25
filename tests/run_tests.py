@@ -4312,10 +4312,10 @@ def test_v049_rev_highspeed_guard():
     record("V52A", "射频和电源复核入口覆盖版本、天线、保护、回流与并联端子",
            audit_ref in sk_txt and all(key in guide for key in ['旧版已验证', '天线', '保护', '回流', '并联端子']),
            audit_ref)
-    record("V49C", "v0.51 知识库(SC-19/PC-14..16)、高速特征规则库与 SKILL.md 0.51 一致",
+    record("V49C", "v0.53 知识库(SC-19/PC-14..16)、高速特征规则库与 SKILL.md 0.53 一致",
            all(k in by_id and by_id[k].get("evidence") for k in need)
            and len(dr["pcb"]["routing"].get("high_speed_net_patterns") or []) >= 15
-           and 'version: "0.51"' in sk_txt,
+           and 'version: "0.53"' in sk_txt,
            f"has={[k for k in need if k in by_id]}")
     cli_ref = (ROOT / "references" / "cli-runtime.md").read_text(encoding="utf-8")
     snap_js = prg.LIVE_BOARD_SNAPSHOT_JS
@@ -4362,6 +4362,149 @@ def test_v049_rev_highspeed_guard():
            and "getSchematicFile" in api_ref and "setNoConnect" in api_ref
            and "uniqueId" in api_ref and "三段" in lib_ref,
            "missing v0.51 SC-21..23/PC-20 artifacts")
+
+    # V57A-V57D: v0.52 制造与布线守卫实战加固
+    import gerber_parse as gp57
+    oval_gbr = (
+        "%FSLAX45Y45*%\n%MOMM*%\n"
+        "%AMOval*1,1,$1,$2,$3*1,1,$1,$4,$5*20,1,$1,$2,$3,$4,$5,0*%\n"
+        "%ADD13Oval,0.635X-0.17961X0.17961X0.17961X-0.17961*%\n"
+        "G54D13*\nX1000000Y2000000D03*\nM02*\n"
+    )
+    g_oval = gp57.parse_gerber(oval_gbr)
+    ap13 = g_oval["apertures"].get(13) or {}
+    exp_dim = 2 * 0.17961 + 0.635
+    record("V57A", "gerber_parse 精确解析 EasyEDA v4.1+ 旋转 Oval aperture 宏且无 UNKNOWN 告警",
+           g_oval["unknown_flash"] == 0 and not g_oval["unknown_shapes"]
+           and ap13.get("w") is not None and abs(ap13["w"] - exp_dim) < 1e-4
+           and ap13.get("h") is not None and abs(ap13["h"] - exp_dim) < 1e-4,
+           f"ap13={ap13} unk={g_oval['unknown_shapes']}")
+
+    import bom_cpl_guard as bc57
+    with tempfile.TemporaryDirectory() as td57:
+        tdp = Path(td57)
+        bom_p = tdp / "b.csv"
+        cpl_p = tdp / "c.csv"
+        out_d = tdp / "out"
+        out_d.mkdir()
+        bom_p.write_text(
+            "Comment,Designator,Footprint,Quantity,Supplier Part\n"
+            "2.2R,R11,R0603,1,C22939\n",
+            encoding="utf-8",
+        )
+        cpl_p.write_text(
+            "Designator,Mid X,Mid Y,Layer,Rotation,Value\n"
+            "R11,10.0mm,20.0mm,T,0,2.2R\n"
+            "R259,15.0mm,25.0mm,T,180,NC(DNP)\n",
+            encoding="utf-8",
+        )
+        items_pre, _ = bc57.run_checks(str(bom_p), str(cpl_p), (50.0, 50.0))
+        set_blk = [i for i in items_pre if i["id"] == "X.BOM_CPL.SET"]
+        has_dnp_hint = bool(set_blk) and set_blk[0]["status"] == "BLOCK" and "--filter-cpl-by-bom" in set_blk[0]["msg"]
+        buf57 = io.StringIO()
+        with contextlib.redirect_stdout(buf57):
+            rc_norm = bc57.main(["normalize", "--bom", str(bom_p), "--cpl", str(cpl_p), "--out-dir", str(out_d), "--filter-cpl-by-bom"])
+        norm_bom = out_d / "b.normalized.csv"
+        norm_cpl = out_d / "c.normalized.csv"
+        jout = out_d / "check.json"
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc_chk = bc57.main(["check", "--bom", str(norm_bom), "--cpl", str(norm_cpl), "--board-size", "50x50", "--json-out", str(jout)])
+        jdata = json.loads(jout.read_text(encoding="utf-8")) if jout.exists() else {}
+        set_pass = any(i["id"] == "X.BOM_CPL.SET" and i["status"] == "PASS" for i in jdata.get("items", []))
+        record("V57B", "bom_cpl_guard 识别 DNP 差集并经 --filter-cpl-by-bom 清洗后通过 check --json-out",
+               has_dnp_hint and rc_norm == 0 and "R259" in buf57.getvalue() and rc_chk == 0 and set_pass,
+               f"hint={has_dnp_hint} rc_norm={rc_norm} rc_chk={rc_chk} set_pass={set_pass}")
+
+    import pcb_routing_guard as pg57
+    cfg57 = pg57.load_routing_rules()
+    raw_pad_in = {
+        "unit": "pcb_mil",
+        "complete_topology": True,
+        "pad_centers": [
+            {"x": 895.7, "y": 1075.2, "layer": 1, "net": "SIG1", "w": 31.8, "h": 34.0, "rotation": 0},
+            {"x": 960.0, "y": 1075.2, "layer": 1, "net": "SIG1", "w": 31.8, "h": 34.0, "rotation": 0},
+        ],
+        "via_centers": [],
+        "pours": [],
+        "tracks": [
+            # 端点 (883.04, 1075.2) 位于 R0603 焊盘铜皮内 (距中心 12.66 < 半宽 15.90)，不应报假残桩
+            {"id": "t_in", "net": "SIG1", "layer": 1, "x1": 960.0, "y1": 1075.2, "x2": 883.04, "y2": 1075.2},
+            # 端点 (850.0, 1075.2) 明显伸出焊盘外，必须拦截真残桩
+            {"id": "t_out", "net": "SIG2", "layer": 1, "x1": 960.0, "y1": 1200.0, "x2": 850.0, "y2": 1200.0},
+        ],
+    }
+    rep57 = pg57.check_routing_angles(raw_pad_in, cfg57)
+    stubs57 = [v for v in rep57["violations"] if v["code"] == "PCB.ROUTE.DANGLING_STUB"]
+    stub_nets = {v["net"] for v in stubs57}
+    record("V57C", "check-routing 豁免落入同网焊盘铜皮内的端点同时严格拦截盘外真残桩",
+           "SIG1" not in stub_nets and "SIG2" in stub_nets,
+           f"stubs={stubs57}")
+
+    gbr_ref = (ROOT / "references" / "gerber-export.md").read_text(encoding="utf-8")
+    bc_ref = (ROOT / "references" / "bom-cpl.md").read_text(encoding="utf-8")
+    record("V57D", "v0.52 收录 SC-24/PC-21/BR-07、Oval 宏与 --filter-cpl-by-bom 文档一致",
+           all(k in by_id and by_id[k].get("evidence") for k in ("SC-24", "PC-21", "BR-07"))
+           and all(k in cli_ref for k in ("SC-24", "PC-21", "BR-07"))
+           and "Oval" in gbr_ref and "--filter-cpl-by-bom" in bc_ref,
+           "missing v0.52 artifacts")
+
+    # V58A-V58D: v0.53 大板提速、擦边焊盘检出、重叠分层与复检交叉核验纪律
+    fix_zip = ROOT / "tests" / "fixtures" / "synthetic_2layer_fs45.zip"
+    bw58, bh58, bmin58, bmax58 = bc57.board_from_gerber(str(fix_zip))
+    record("V58A", "bom_cpl_guard.board_from_gerber 仅解析板框层且精确返回尺寸与坐标范围",
+           abs(bw58 - 60.0) < 1e-3 and abs(bh58 - 40.0) < 1e-3 and bmin58 is not None and bmax58 is not None,
+           f"got={(bw58, bh58, bmin58, bmax58)}")
+
+    import gerber_guard as gg58
+    f58 = gg58.read_package(str(fix_zip))
+    _it58, m58, _n58, _l58 = gg58.check_package(f58, {"layers": 2, "copper_oz": 1, "edge": "routed"})
+    record("V58B", "gerber_guard 空间索引与 Sweep-line 加速后四项核心几何反推值完全准确",
+           abs(m58.get("min_mask_bridge", -1) - 0.9) < 1e-3
+           and abs(m58.get("min_silk_to_pad", -1) - 6.9957) < 1e-2
+           and abs(m58.get("min_via_hole_edge_gap", -1) - 3.335) < 1e-2
+           and abs(m58.get("min_via_outer_minus_drill", -1) - 0.3049) < 1e-2,
+           f"meas={m58}")
+
+    raw_graze = {
+        "unit": "pcb_mil",
+        "complete_topology": True,
+        "pad_centers": [
+            # 焊盘 1: (100, 100), 20x20 mil (半宽10), 仅有 1 条 w=8 mil 线在 y=112 (中心线在盘外 2 mil, 半宽 4 mil 擦边搭上)
+            {"x": 100.0, "y": 100.0, "layer": 1, "net": "GRAZE_NET", "w": 20.0, "h": 20.0, "rotation": 0},
+            # 焊盘 2: (200, 100), 20x20 mil, 既有中心线直入又有旁边擦过线，不应误报
+            {"x": 200.0, "y": 100.0, "layer": 1, "net": "SOLID_NET", "w": 20.0, "h": 20.0, "rotation": 0},
+        ],
+        "via_centers": [],
+        "pours": [],
+        "tracks": [
+            {"id": "tg1", "net": "GRAZE_NET", "layer": 1, "w": 8.0, "x1": 60.0, "y1": 112.0, "x2": 140.0, "y2": 112.0},
+            {"id": "ts1", "net": "SOLID_NET", "layer": 1, "w": 8.0, "x1": 160.0, "y1": 100.0, "x2": 200.0, "y2": 100.0},
+            {"id": "ts2", "net": "SOLID_NET", "layer": 1, "w": 8.0, "x1": 160.0, "y1": 112.0, "x2": 240.0, "y2": 112.0},
+        ],
+    }
+    rep_g58 = pg57.check_routing_angles(raw_graze, cfg57)
+    grazes = [w for w in (rep_g58["violations"] + rep_g58["warnings"]) if w["code"] == "PCB.ROUTE.PAD_GRAZING"]
+    g_nets = {w["net"] for w in grazes}
+    record("V58C", "check-routing 精准检出擦边焊盘 PCB.ROUTE.PAD_GRAZING 且不误报已中心接入焊盘",
+           rep_g58.get("pad_grazing_count") == 1 and g_nets == {"GRAZE_NET"} and abs(grazes[0]["centerline_outside_mil"] - 2.0) < 0.05,
+           f"grazes={grazes}")
+
+    ov58 = pg57.check_component_overlaps({
+        "unit": "mm",
+        "board_bbox": [0, 0, 50, 50],
+        "components": [
+            {"ref": "R1", "layer": 1, "bbox": [10, 10, 14, 12], "pad_bbox": [10.5, 10.5, 13.5, 11.5]},
+            {"ref": "R2", "layer": 1, "bbox": [13, 10, 17, 12], "pad_bbox": [14.0, 10.5, 16.5, 11.5]},  # 仅丝印外框重叠
+            {"ref": "R3", "layer": 1, "bbox": [20, 20, 24, 22], "pad_bbox": [20.5, 20.5, 23.5, 21.5]},
+            {"ref": "R4", "layer": 1, "bbox": [21, 20, 25, 22], "pad_bbox": [21.5, 20.5, 24.5, 21.5]},  # 致命焊盘叠压
+        ],
+    })
+    led_ref = (ROOT / "references" / "verification-ledger.md").read_text(encoding="utf-8")
+    record("V58D", "check-overlaps 拆出 body_envelope_overlap_count 并置顶焊盘叠压 + 台账含交叉核验条款",
+           ov58["pad_overlap_count"] == 1 and ov58["body_envelope_overlap_count"] == 1
+           and ov58["violations"][0].get("pad_overlap") is True
+           and "候选线索" in led_ref and "board.json" in led_ref,
+           f"ov58={ov58}")
 
 
 # ───────────────────────── 在线(可选) ─────────────────────────

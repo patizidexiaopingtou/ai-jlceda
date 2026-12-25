@@ -118,6 +118,47 @@ def parse_coord(cell):
     return float(m.group(1)), (m.group(2).lower() or None)
 
 
+_DNP_PAT = re.compile(r"(?:^|[\s,;/(_-])(?:dnp|dn[im]|do\s+not\s+populate|not\s+mounted|不贴|空贴)(?:$|[\s,;/)\-_])", re.I)
+_CPL_DNP_PAT = re.compile(r"(?:^|[\s,;/(_-])(?:nc|nf|nm|dnp|dn[im]|do\s+not\s+populate|not\s+mounted|不贴|空贴)(?:$|[\s,;/)\-_])", re.I)
+
+
+def _bom_designator_keys(bom_path):
+    """从 BOM 文件展开所有位号的大写集合（用于 --filter-cpl-by-bom 同步过滤 CPL 中的 DNP 裸焊盘行）。"""
+    t = read_table(bom_path)
+    di = col_index(t["header"], "Designator")
+    if di is None:
+        raise Unsupported("BOM 缺少必需列 Designator，无法用于过滤 CPL")
+    ci = col_index(t["header"], "Comment")
+    keys = set()
+    for r in t["rows"]:
+        ds = r[di] if di < len(r) else ""
+        cm = r[ci] if ci is not None and ci < len(r) else ""
+        if any(str(c).strip().lower() in P["total_row_markers"] for c in r[:2]) or (not ds and cm.lower() in P["total_row_markers"]):
+            continue
+        des, _probs = expand_designators(ds)
+        for d in des:
+            keys.add(d.upper())
+    return keys
+
+
+def _cpl_dnp_designators(t):
+    """识别 CPL 表中 Value/Comment 疑似标注为 NC/DNP 的位号大写集合（仅用于 X.BOM_CPL.SET 辅助诊断提示）。"""
+    di = col_index(t["header"], "Designator")
+    if di is None:
+        return set()
+    check_cols = [i for nm in ("Value", "Comment") for i in (col_index(t["header"], nm),) if i is not None]
+    if not check_cols:
+        return set()
+    out = set()
+    for r in t["rows"]:
+        d = (r[di] if di < len(r) else "").strip('"')
+        if not d:
+            continue
+        if any(_CPL_DNP_PAT.search(r[i]) for i in check_cols if i < len(r) and r[i]):
+            out.add(d.upper())
+    return out
+
+
 # ───────────────────────── 检查 ─────────────────────────
 def check_bom(t, items):
     def add(rid, st, msg):
@@ -136,7 +177,7 @@ def check_bom(t, items):
         if ci is not None:
             break
     all_des, row_of, missing_lcsc, bad_lcsc, ambiguous, empties, totals, dnp_rows = {}, {}, [], [], [], [], [], []
-    dnp_pat = re.compile(r"(?:^|[\s,;/(_-])(?:dnp|dn[im]|do\s+not\s+populate|not\s+mounted|不贴|空贴)(?:$|[\s,;/)\-_])", re.I)
+    dnp_pat = _DNP_PAT
     for n, r in enumerate(t["rows"], 2):
         get = lambda i: (r[i] if i is not None and i < len(r) else "")  # noqa: E731
         cm, ds, fp = get(idx["Comment"]), get(idx["Designator"]), get(idx["Footprint"])
@@ -279,11 +320,11 @@ def check_cpl(t, items, board):
 def board_from_gerber(zp):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import gerber_guard as gg
+    # 仅解析板框层(outline)提取尺寸与坐标范围，避免触发全板阻焊桥/丝印/孔环计算（大板提速千倍以上）。
     # gerber_guard.Unsupported 与本模块的 Unsupported 是两个不同的类；
     # 必须在此转译，否则坏 zip/同名冲突等会绕过 main 的 except(Unsupported, OSError) 抛 traceback。
     try:
         files = gg.read_package(zp)
-        _items, meas, _n, _l = gg.check_package(files, None)
         bmin, bmax = None, None
         for n, b in files.items():
             if gg.classify(n) == "outline":
@@ -297,14 +338,19 @@ def board_from_gerber(zp):
                     break
     except gg.Unsupported as e:
         raise Unsupported(str(e))
-    if "board_w" not in meas:
+    if bmin is None or bmax is None:
         raise Unsupported("无法从 Gerber 得到板框尺寸")
-    return (meas["board_w"], meas["board_h"], bmin, bmax)
+    bw = round(bmax[0] - bmin[0], 4)
+    bh = round(bmax[1] - bmin[1], 4)
+    if bw <= 0 or bh <= 0:
+        raise Unsupported("无法从 Gerber 得到板框尺寸")
+    return (bw, bh, bmin, bmax)
 
 
 def run_checks(bom_path, cpl_path, board=None):
     items, info = [], {}
     bom_set = cpl_set = None
+    cpl_dnp_keys = set()
     for label, path in (("BOM", bom_path), ("CPL", cpl_path)):
         if not path:
             continue
@@ -317,6 +363,7 @@ def run_checks(bom_path, cpl_path, board=None):
             bom_set = check_bom(t, items)
         else:
             cpl_set = check_cpl(t, items, board)
+            cpl_dnp_keys = _cpl_dnp_designators(t)
     if bom_set is not None and cpl_set is not None:
         # 跨文件比较不区分大小写（文件内的大小写冲突仍由 BOM.DES.CASE_DUP / CPL.DES.DUP 阻断）
         b_keys = {d.upper() for d in bom_set}
@@ -324,8 +371,13 @@ def run_checks(bom_path, cpl_path, board=None):
         only_b = sorted(d for d in bom_set if d.upper() not in c_keys)
         only_c = sorted(d for d in cpl_set if d.upper() not in b_keys)
         if only_b or only_c:
+            dnp_only_c = [d for d in only_c if d.upper() in cpl_dnp_keys]
+            hint = ""
+            if dnp_only_c and not only_b:
+                hint = (f"（其中疑似 NC/DNP 不贴件 {dnp_only_c[:10]}，多因 EDA 导出 BOM 排除了 addIntoBom=false 器件但 CPL 仍保留裸焊盘；"
+                        "可用 normalize --bom ... --cpl ... --filter-cpl-by-bom 同步清洗 CPL）")
             items.append({"id": "X.BOM_CPL.SET", "status": "BLOCK",
-                          "msg": f"BOM 与坐标位号不一致：仅 BOM 有 {only_b[:10]}；仅坐标有 {only_c[:10]}"})
+                          "msg": f"BOM 与坐标位号不一致：仅 BOM 有 {only_b[:10]}；仅坐标有 {only_c[:10]}{hint}"})
         else:
             items.append({"id": "X.BOM_CPL.SET", "status": "PASS", "msg": f"BOM 与坐标位号集合一致（{len(bom_set)} 个）"})
     return items, info
@@ -346,13 +398,15 @@ def _strip_unit(cell, u):
     return re.sub(rf"\s*{re.escape(u)}\s*$", "", cell.strip(), flags=re.I).strip()
 
 
-def normalize(src, dst, kind):
+def normalize(src, dst, kind, keep_designators=None):
     t = read_table(src)
     rows = t["rows"]
     out = []
+    dropped = []
     if kind == "cpl":
         header = [_clean_header_cell(c) for c in t["header"]]
         coord_cols = [i for i, c in enumerate(header) if c.lower() in COORD_COLS]
+        des_col = col_index(header, "Designator")
         units = set()
         for r in rows:
             for i in coord_cols:
@@ -362,6 +416,11 @@ def normalize(src, dst, kind):
                         units.add(u or "mm")
         keep = len(units) == 1 and "mil" in units  # mil 文件必须保留单位后缀
         for r in rows:
+            if keep_designators is not None and des_col is not None and des_col < len(r):
+                des_val = r[des_col].strip('"')
+                if des_val and des_val.upper() not in keep_designators:
+                    dropped.append(des_val)
+                    continue
             nr = list(r)
             for i in coord_cols:
                 if i < len(nr):
@@ -383,8 +442,11 @@ def normalize(src, dst, kind):
     w.writerows(out)
     with Path(dst).open("w", encoding="utf-8", newline="") as output_file:
         output_file.write(buf.getvalue())
-    return {"from": t["encoding"] + "/" + t["delimiter"], "to": "utf-8/COMMA", "rows": len(out),
-            "blank_lines_removed": t["blank_lines_removed"]}
+    res = {"from": t["encoding"] + "/" + t["delimiter"], "to": "utf-8/COMMA", "rows": len(out),
+           "blank_lines_removed": t["blank_lines_removed"]}
+    if keep_designators is not None and kind == "cpl":
+        res["dropped_not_in_bom"] = sorted(dropped)
+    return res
 
 
 # ───────────────────────── CLI ─────────────────────────
@@ -402,19 +464,26 @@ def main(argv=None):
     c.add_argument("--board-size", help="板尺寸 WxH(mm)，如 60x40")
     c.add_argument("--gerber", help="Gerber zip，自动取板框尺寸")
     c.add_argument("--json", action="store_true")
+    c.add_argument("--json-out", help="将 JSON 结果写入指定文件（默认不覆盖已有文件）")
+    c.add_argument("--overwrite", action="store_true", help="允许覆盖已存在的 --json-out 文件")
     n = sub.add_parser("normalize")
     n.add_argument("--bom")
     n.add_argument("--cpl")
     n.add_argument("--out-dir", required=True)
+    n.add_argument("--filter-cpl-by-bom", action="store_true",
+                   help="同时传 --bom 与 --cpl 时，剔除 CPL 中不在 BOM 内的位号（如 EDA 自动排出 BOM 的 NC/DNP 裸焊盘）")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "normalize":
             if not (a.bom or a.cpl):
                 ap.error("normalize 至少提供 --bom 或 --cpl")
+            if a.filter_cpl_by_bom and not (a.bom and a.cpl):
+                ap.error("--filter-cpl-by-bom 需要同时提供 --bom 与 --cpl")
             od = Path(a.out_dir)
             if not od.is_dir():
                 print(f"BLOCKED: 目录不存在 {od}", file=sys.stderr)
                 return 2
+            bom_keys = _bom_designator_keys(a.bom) if a.filter_cpl_by_bom else None
             for kind, src in (("bom", a.bom), ("cpl", a.cpl)):
                 if not src:
                     continue
@@ -422,7 +491,7 @@ def main(argv=None):
                 if dst.exists():
                     print(f"BLOCKED: {dst} 已存在，拒绝覆盖", file=sys.stderr)
                     return 2
-                print(f"{kind.upper()} → {dst}  {normalize(src, dst, kind)}")
+                print(f"{kind.upper()} → {dst}  {normalize(src, dst, kind, keep_designators=bom_keys if kind == 'cpl' else None)}")
             return 0
         if not (a.bom or a.cpl):
             ap.error("至少提供 --bom 或 --cpl")
@@ -439,8 +508,16 @@ def main(argv=None):
         print(f"BLOCKED: {e}", file=sys.stderr)
         return 2
     blocks = sum(1 for i in items if i["status"] == "BLOCK")
+    payload = {"info": info, "items": items, "exit": 1 if blocks else 0}
+    if a.json_out:
+        out_p = Path(a.json_out)
+        if out_p.exists() and not a.overwrite:
+            print(f"BLOCKED: {out_p} 已存在，拒绝覆盖（加 --overwrite 允许覆盖）", file=sys.stderr)
+            return 2
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if a.json:
-        print(json.dumps({"info": info, "items": items, "exit": 1 if blocks else 0}, ensure_ascii=False, indent=2))
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 1 if blocks else 0
     for k, v in info.items():
         print(f"{k}：{v['file']}｜{v['encoding']}/{v['delimiter']}｜{v['rows']} 行")

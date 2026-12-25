@@ -25,7 +25,7 @@ python $S/scripts/cli_client.py save                       # 保存当前原理�
 
 `cli_client.find_cli()` 探测顺序：
 
-1. 环境变量 `JLCEDA_CLI`（绝对路径，最优先）；
+1. 环境变量 `JLCEDA_CLI`（绝对路径，最优先；Windows 若客户端装在自定义盘符目录，可先在 PowerShell 查运行进程 `(Get-Process lceda-pro).Path` 后赋给 `JLCEDA_CLI`）；
 2. `PATH` 中的 `lceda-pro`（国内版）或 `easyeda-pro`（国际版）；
 3. 常见安装路径（如 macOS `.app` 内部主程序——macOS 无注册表且非交互 shell 不读 alias，按绝对路径调用最稳）。
 
@@ -106,6 +106,9 @@ Source 写入返回仅代表变更进入持久化队列，**不代表已落盘�
   - **PC-19**：跨封装换件优先复用工程库同款（`lib_Device.search(..., projectId)`）按引脚偏移与 `mirror/rotation` 原位 `remove(withWires:false)+add`，回读引脚与三参 ERC 零悬空后再 `importChanges`；写 PCB 脚本前核验文档 UUID（不符则先 `openDocument(uuid)+waitForDocumentReady` 激活再二次校验）；重布新线前按点到线段真实距离分同层 SMD/多层 TH 焊盘离线验算，落线重铺后必跑 `drc_check` + `check-routing --only-nets`（防衔接点 45° 锐角）+ `verify-frozen` 闭环。
   - **SC-21 / SC-22 / SC-23**：多页大工程全原理图离线审计（悬空网络标识/标签、全板 BOM 核算）显式切至目标主原理图页并核验 `docInfo` 后调 `eda.sys_FileManager.getSchematicFile()` 一次性导出 `.epru` 包离线解析（防多板 `getAllSchematicPagesInfo()[0]` 串板与 `getProjectFile()` 超 8MB 失败）；批量换料走 `remove(withWires:false)+add` 后，按页 `openDocument` + `waitForAllDocsConsistent` + 画布 `sch_PrimitiveComponent.modify(newId, { uniqueId: oldUid })` 100% 还原原 `Unique ID` 保 PCB 映射不断，短补线走画布 `sch_PrimitiveWire.create` 自动吸附合网（`SCH_SourcePin.getGeometry` 参数须传 `primitiveId`）；批量打空脚 NC 标记不用画布 `setState_NoConnected`，须取画布真实 `pinId` 后调 `eda.sch_SourcePin.setNoConnect` 落盘。
   - **PC-20**：已有 2 层板叠加器件标准化与 BOM 跨封装归一化时，先将拟变更封装新焊盘离线叠加 `board.json` 仿真防 2 层定制 BGA 新增 NC 球撞穿顶层既定走线；按「0 改焊盘批次 → 器件标准化单项 → 跨封装批次」三段独立同步 PCB，每段以 `save` + 严格 DRC=0 + `snapshot-board` 收口，局部冲突区回读实测焊盘外径与底层空带精算位姿并验非目标 0 移位。
+  - **SC-24**：同符号跨封装换料（如 `0402→0603`）不可依赖可能保留旧 `Footprint` 实例的 `replace`，画布亦无 `setState_Footprint`，须走 `SC-22` 的 `remove(withWires:false)+add` + 还原 `Unique ID` 并回读 `getState_Footprint().name` 验真；合法 `NC` 不装预留件须设 `Value="NC(DNP)"` + `addIntoBom=false`（禁填实装料号），导出 CPL 后配合 `bom_cpl_guard.py normalize --filter-cpl-by-bom` 同步清洗 DNP 裸焊盘行。
+  - **PC-21**：跨封装焊盘外扩或修擦边焊盘时，先对冲突区 ±150~200 mil 空间裁剪后做离线全障碍校验（覆盖同层 SMD/通孔焊盘、过孔外径+钻孔、顶/底层走线、同网钻孔防 `VIA_IN_SMD_PAD` 盘中孔及截短接驳竖段防残桩）；顶/底层共线老过孔优先沿原 45° 线滑移并统一标准孔径以 0 增孔保护邻近高速线；收尾核查目标焊盘中心线入盘深度，防边缘擦蹭。
+  - **BR-07**：读取 `getDocumentFile()`/`getProjectFile()` 返回的二进制 ZIP 严禁用 `file.text()`（会破坏压缩流），须走 `file.arrayBuffer()` 转 Base64 落盘并用 `zipfile.testzip()` 校验无损；大板将原理图 ERC、切板同步、重铺铜与详细 DRC 拆成多段短平快 `exec` 防 180s `REQUEST_TIMEOUT`，发生超时后严禁盲目重放写脚本、须先只读探针回读实时状态。
 
 ## 6. 强制拦截红线
 

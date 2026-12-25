@@ -442,6 +442,27 @@
       "symptom": "已有 2 层量产板叠加“用户器件标准化 + 多批次 BOM 跨封装归一化”同步 PCB 时易发生两类高危冲突：(1) 将 2 层板定制缩减焊盘的密脚 BGA（省略内部 NC 球以给顶层出线留通道）盲目标准化为全焊盘标准封装，新增的 NC 焊盘会 100% 撞死顶层既有关键走线；(2) 把 0 改焊盘、标准化器件、跨封装大件混作一次整板导入，出错难定位，且未按同步后实测新焊盘尺寸（如 D5→D6.3 电解焊盘宽达 137.8×47.2 mil）精算避让会导致多轮反复碰撞",
       "countermeasure": "(1) 器件标准化与封装变更同步 PCB 前，先将新焊盘阵列离线叠加当前 board.json 铜层做碰撞仿真；若 2 层板定制 BGA 新增 NC 球大面积撞穿既有布线，立即向用户回报并保留原定制封装（必要时经 setDocumentSource 精准还原单页器件并补回位号/Unique ID/NC 标记）；(2) BOM 归一化严格按“0 改焊盘批次 → 器件标准化单项 → 跨封装批次”三段独立同步，每段以 save + 原生严格 DRC 0 错误 + snapshot-board 基线收口；跨封装局部冲突区先回读周边实测焊盘/过孔真实外径与底层空带坐标，一次精算位姿与 45° 走线（同时清理旧短残线）并核验非目标器件 0 移位",
       "evidence": "2026-12-24 EDA 4.1.128 447 器件双层主板实测：离线仿真拦截 0.5mm FBGA-153 标准化新增 17 个 NC 球 17/17 撞死顶层走线，经确认保留原 136 焊盘 BGA 并单独同步标准 4 焊盘蜂鸣器达成 0 DRC；随后三段式完成 68 颗器件归一化（BOM 113→103 SKU、扩展库 66→59 省 ¥140/单），跨封装 33 颗仅微调 5 颗、原地旋 1 颗与修 4 处局部走线即达成双层重铺后原生严格 DRC 0 错误且 412 颗非目标器件 0 移位"
+    },
+    {
+      "id": "SC-24",
+      "area": "schematic",
+      "symptom": "原理图整理 ERC 警告时存在两类高频误区：(1) 用 SCH_SourcePrimitiveComponent.replace 替换同符号但不同封装的物料（如 0402 换 0603，符号外框差 <=5%）时，EDA 会保留原器件实例绑定的旧封装，导致 BOM 料号为新封装而实际封装未变并持续报 ATTRMATCHCODE，且画布 SCH_PrimitiveComponent 无 setState_Footprint 方法；(2) 启动配置/二选一不装预留件（Value=NC）若被误填实装料号会造成硬件短路或模式错乱，而设为 addIntoBom=false 排出 BOM 后，EDA 导出 CPL 仍会输出全部裸焊盘位号，直接上传贴片触发 X.BOM_CPL.SET 阻断",
+      "countermeasure": "(1) 同符号跨封装换料必须走 SC-22 范式（Source remove(withWires:false)+add 目标库器件 → 等 waitForPersistReady → 按页 openDocument+waitForAllDocsConsistent → 画布 modify(newId,{uniqueId:oldUid}) 还原 Unique ID → 回读 getState_Footprint().name 验真），确认三参 ERC 清零 ATTRMATCHCODE 且引脚 100% 重合后再同步 PCB；(2) 合法不装预留件严禁填入实装料号，须走 toAsync() 统一置 Value='NC(DNP)'、Manufacturer Part='DNP_<封装>'、addIntoBom=false；制造导出后用 bom_cpl_guard.py normalize --bom <bom> --cpl <cpl> --out-dir <dir> --filter-cpl-by-bom 按已验 BOM 同步清洗 CPL 中的 DNP 裸焊盘行再复跑 check",
+      "evidence": "2026-12-25 EDA 4.1.140 实测：8 颗 2.2Ω 电阻因曾被同符号 replace 保留旧 R0402 封装而持续触发 8 条 ATTRMATCHCODE；改走 remove+add 系统库 0603 器件并还原 Unique ID 后 8/8 封装转为 R0603、16/16 引脚零偏移且 ATTRMATCHCODE 全部清零；4 颗启动绑带电阻规范设为 NC(DNP)+addIntoBom=false 后同步零误装，经 --filter-cpl-by-bom 自动过滤 6 颗 DNP 裸焊盘行后 BOM/CPL 441/441 全绿"
+    },
+    {
+      "id": "PC-21",
+      "area": "pcb",
+      "symptom": "放大封装（如 R0402→R0603）或复核旧板布线时存在四类几何风险：(1) 仅靠线宽边缘蹭进焊盘的“擦边焊盘”（走线中心线落在焊盘外沿外，入盘深度 <0）虽可能躲过宽松 DRC，却存在阻焊偏位/虚连隐患；(2) 离线脚本在全板数千条线上直接网格搜索耗时数分钟，且易遗漏同网钻孔落入 SMD 焊盘触发 VIA_IN_SMD_PAD 或在交接既定竖段时残留新死端残桩；(3) 固定不动卡位老过孔会迫使邻近高速差分对大改；(4) 跨封装放大焊盘后，旧走线端点虽仍完全埋在放大后的同网焊盘铜皮内，但距新焊盘中心稍远易被只看中心的脚本误判为残线",
+      "countermeasure": "(1) 局部避让求解前先按冲突区 ±150~200 mil 空间裁剪焊盘/过孔/双层走线（求解耗时降至 <1 秒），离线全障碍校验须同时覆盖同层 SMD/通孔焊盘、过孔外径+钻孔、顶/底层异网走线，以及同网过孔钻孔外缘距 SMD 焊盘边缘 >0（防 VIA_IN_SMD_PAD）和截短被交接竖段防新残桩；(2) 若卡位老过孔的顶层与底层走线共线（如 45° 同直线），优先沿原线滑移过孔并统一标准信号孔径，可 0 增孔、0 增拐点、近 0 改等长且零扰动邻近高速线；(3) 布线收尾核查目标焊盘走线中心线入盘深度（建议进入焊盘内部而非边缘擦蹭）；pcb_routing_guard.py 已在 DANGLING_STUB 判据中纳入真实旋转焊盘铜皮包络，消除盘内合法端点的假残桩误报",
+      "evidence": "2026-12-25 EDA 4.1.140 实测：12 处擦边焊盘重连至焊盘中心后中心线入盘深度由 -3.45~-0.59 mil 升至 +9.45~+11.80 mil；8 颗电阻换 R0603 后离线空间裁剪全障碍求解 2 处冲突区并沿原 45° 线滑移 1 颗异网过孔，一次性落盘即实现全板双层重铺后原生严格 DRC 0 错误、0 盘中孔且 verify-frozen 439/439 器件与 5542/5542 走线零误改"
+    },
+    {
+      "id": "BR-07",
+      "area": "cli",
+      "symptom": "通过内置 CLI 执行大工程动前备份与复杂同步时易踩两类通道陷阱：(1) 对 getDocumentFile()/getProjectFile() 返回的 ZIP Blob 调用 file.text() 会按 UTF-8 替换非法字节，导致写盘后的备份 ZIP 永久损毁无法解压；(2) 将原理图三参 ERC、切板 openDocument、importChanges、rebuildAllCopperRegions、pcb_Drc.checkDetailed 与 save 合并塞进单次 CLI exec 时，大板极易超过 180s 触发 REQUEST_TIMEOUT，但渲染进程仍可能已实际执行完毕，盲目重放脚本会引发重复写入或状态错乱",
+      "countermeasure": "(1) 读取任何二进制导出 File（ZIP/Gerber/工程包）严禁使用 file.text()，必须经 file.arrayBuffer() 转 Base64 回传落盘，并用 zipfile.testzip() 校验压缩包完整无损；(2) 大工程写前备份、原理图变更、切板同步与重铺铜 DRC 须拆分为多段短平快独立 exec（单次聚焦单一重操作）；一旦发生 REQUEST_TIMEOUT，严禁直接重放有副作用脚本，必须先执行轻量只读探针回读当前文档与目标图元真实状态后再决定续跑步骤",
+      "evidence": "2026-12-25 EDA 4.1.140 447 器件大板实测：file.text() 导出备份 ZIP 触发 BadZipFile，改用 arrayBuffer()+Base64 落盘后 1.42MB 备份包通过 zipfile.testzip() 校验；复合同步脚本在 180s 报 REQUEST_TIMEOUT 后未盲目重试，经 29s 只读探针确认 8/8 电阻已成功同步为 R0603，随后分段重铺与 DRC 34s 干净收口"
     }
   ]
 }
