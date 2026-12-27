@@ -3,7 +3,7 @@
 > **通用电子硬件工程 + 嘉立创EDA专业版（LCEDA / EasyEDA Pro）全流程** skill —— 覆盖方案计算、原理图全领域评审、内置 CLI/Source API 驱动、生产级 PCB 叠层/布局/布线与后布线语义审计、Gerber / BOM / 坐标独立复核与本地封存，以及首版 Bring-Up / ECO 闭环。
 > A universal hardware-engineering & JLCEDA / EasyEDA Pro skill built on a 4-layer fail-closed architecture with zero external dependencies.
 
-状态：**0.53 beta（个人维护分支，通用硬件全流程单一版）** · 许可：MIT（第三方引文见 [LICENSE](LICENSE)） · 离线仅依赖 **Python ≥ 3.8 标准库**
+状态：**0.56 beta（个人维护分支，通用硬件全流程单一版）** · 许可：MIT（第三方引文见 [LICENSE](LICENSE)） · 离线仅依赖 **Python ≥ 3.8 标准库**
 
 > **维护说明**：本 skill 为个人独立维护的唯一通用硬件 skill，不跟随任何上游。连 EDA **只走嘉立创EDA专业版官方内置 CLI**（`lceda-pro` / `easyeda-pro` ≥ 4.1.70），彻底不使用任何 Node.js / 扩展 / 网关 / Bridge 服务。所有版本变更见 [CHANGELOG](CHANGELOG.md)。
 

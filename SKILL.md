@@ -2,9 +2,9 @@
 name: ai-jlceda
 description: 嘉立创 EDA 专业版硬件工程与电路设计。当需要绘制或评审原理图、选型和成本分析、调整 PCB 布局布线、验证差分对和等长时序、接手半成品、复核制造文件或回板调试时使用。支持 JLCEDA / EasyEDA Pro 内置 CLI、ERC、DRC、BOM、Gerber、DFM、EMC 和离线验证。
 license: MIT
-compatibility: Python>=3.8 (stdlib only). Offline calculators, chip/schematic/PCB guards need nothing else; EDA-connected scripts use ONLY the built-in CLI of JLCEDA/EasyEDA Pro >=4.1.70 (no Node, no extension, no gateway/Bridge).
 metadata:
-  version: "0.53"
+  compatibility: Python>=3.8 (stdlib only). Offline calculators, chip/schematic/PCB guards need nothing else; EDA-connected scripts use ONLY the built-in CLI of JLCEDA/EasyEDA Pro >=4.1.70 (no Node, no extension, no gateway/Bridge).
+  version: "0.56"
   status: beta
   data_site: jlc.com
   data_retrieved: "2026-10-30"
@@ -44,6 +44,8 @@ metadata:
 - 先生成可检查的候选，结合编辑器能力选择批量大小。图元 API 存在依赖时先建被引用对象，完整源文件可整体校验后写入。写前比对实时版本，目标变化先重新定位或合并差异。失败与超时先查回读状态，避免重复写入。
 - 核实持久化，重铺受影响铜区并检查引脚、飞线、DRC、机械间距和特殊接口。铺铜管理坚持“显式禁铺管净空、非禁铺区能铺尽铺”：逐块按物理与安规第一性原理独立裁决禁铺去留（不盲从旧锁定块），所有确需避铜的隔离磁件中带、高压跨接、屏蔽孔、板载天线辐射体与机械净空用显式锁定禁铺区声明，非禁区孤岛按需分两轮跳板补齐安全缝合地孔并实测双面有效落铜，不靠偶然孤岛删除维持净空。原理图还要做页面视觉复核和 ERC。每轮可比较增量，最终同时报告历史遗留、剩余风险和未测项。输出整工程时核对导出包内的目标文档与画布。
 - 对已有工程避免无关的重排、删改和反复重算。需要查新证据、发现冲突或基线失效时可重检。脚本失败应区分工具不适用、输入不足和真实设计问题。
+
+多页美化时用 [分页与图框](references/schematic-layout.md) 中的说明页声明和逐页增量复查。只读复查先用实际活动板建立基线，再按 [版本与制造层交叉核验](references/review-crosscheck.md) 核对端口、屏蔽、装配和回流。改线后用 scripts/pcb_track_compare.py 对照目标稿与活动板回读，排除自动分段留下的多余支路。双层差分先用 scripts/pcb_pair_chain.py 筛查路径，再按复查指引核对端点、换层、邻线和整条线宽的主地覆盖。
 
 ## 工具边界
 

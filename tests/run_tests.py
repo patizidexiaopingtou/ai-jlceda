@@ -1558,8 +1558,8 @@ def test_pcb_routing_guard():
         # 6) 机械孔白名单快照 + 无变化对账 → PASS(0)
         raw_holes = {
             "holes": [
-                {"id": "M3_L", "kind": "via", "net": "", "x": 688.976, "y": -590.551, "hole_dia_mm": 3.2, "locked": True},
-                {"id": "M3_R", "kind": "via", "net": "", "x": 1476.378, "y": -590.551, "hole_dia_mm": 3.2, "locked": True},
+                {"id": "M3_L", "kind": "via", "net": "", "x": 688.976, "y": -590.561, "hole_dia_mm": 3.2, "locked": True},
+                {"id": "M3_R", "kind": "via", "net": "", "x": 1476.378, "y": -590.561, "hole_dia_mm": 3.2, "locked": True},
                 {"id": "v_gnd", "kind": "via", "net": "GND", "x": 100.0, "y": 100.0, "hole_dia_mm": 0.3, "locked": False},
             ]
         }
@@ -4312,10 +4312,10 @@ def test_v049_rev_highspeed_guard():
     record("V52A", "射频和电源复核入口覆盖版本、天线、保护、回流与并联端子",
            audit_ref in sk_txt and all(key in guide for key in ['旧版已验证', '天线', '保护', '回流', '并联端子']),
            audit_ref)
-    record("V49C", "v0.53 知识库(SC-19/PC-14..16)、高速特征规则库与 SKILL.md 0.53 一致",
+    record("V49C", "v0.56 知识库(SC-19/PC-14..16)、高速特征规则库与 SKILL.md 0.56 一致",
            all(k in by_id and by_id[k].get("evidence") for k in need)
            and len(dr["pcb"]["routing"].get("high_speed_net_patterns") or []) >= 15
-           and 'version: "0.53"' in sk_txt,
+           and 'version: "0.56"' in sk_txt,
            f"has={[k for k in need if k in by_id]}")
     cli_ref = (ROOT / "references" / "cli-runtime.md").read_text(encoding="utf-8")
     snap_js = prg.LIVE_BOARD_SNAPSHOT_JS
@@ -4588,6 +4588,81 @@ def main():
     except ValueError:
         bad=True
     record("V51I","串联路径不连续时报错",bad,"break")
+    import schematic_aesthetics_guard as sg54
+    info = dict(source="live", page_uuid="intro", info_page=True, info_only_verified=True,
+                sheet_bbox=[0,0,90,90], texts=[dict(content="Index",bbox=[2,2,30,10])])
+    a54 = sg54.audit_aesthetics(info)
+    record("V59A", "显式说明页仅作版面检查", a54["overall"] == "PASS_WITH_WARN", str(a54))
+    def rejected(fn, *args):
+        try:
+            fn(*args)
+        except ValueError:
+            return True
+        return False
+    record("V59B", "拒绝空白、无图框、采集不完整和未声明的在线空页",
+           all(rejected(sg54.audit_aesthetics, dict(info, **d)) for d in (
+               dict(texts=[]),dict(texts=[dict(content=" " ,bbox=[0,0,1,1])]),
+               dict(texts=[dict(content="Index")]),dict(sheet_bbox=None),
+               dict(info_only_verified=False),dict(info_page=False))), "info")
+    b54 = dict(page_uuid="b", issues=[])
+    base54 = dict(pages=[a54,b54])
+    d54 = sg54.diff_page_sets(base54,[dict(b54,issues=[dict(severity="BLOCK",code="x")]),dict(a54)])
+    record("V59C", "多页按唯一标识对齐并识别新增阻断", d54["new_blocks"] == 1
+           and rejected(sg54.diff_page_sets,base54,[a54])
+           and rejected(sg54.diff_page_sets,base54,[a54,a54]),str(d54))
+    header54 = '{"type":"DOCHEAD"}||{"docType":"SCH_PAGE","uuid":"a"}|\n'
+    body54 = '{"type":"TEXT","id":"t"}||{"value":"A||B"}|\n'
+    record("V59D", "跨类型重号、空页与多页误入单页预检",
+           not sg54.check_source_ids(header54+body54)["duplicate_ids"]
+           and bool(sg54.check_source_ids(header54+body54+body54.replace("TEXT","RECT"))["duplicate_ids"])
+           and rejected(sg54.check_source_ids,header54)
+           and rejected(sg54.check_source_ids,(header54+body54)*2), "ID")
+    record("V59E", "当前画布源码允许末行无分隔符，截断 JSON 仍报错",
+           sg54.check_source_ids(header54+body54.rstrip("|\n"))["unique_ids"] == 1
+           and rejected(sg54.check_source_ids,header54+body54[:-4]),"source")
+    mixed54 = dict(info, components=[dict(id="R1",ref="R1",bbox=[100,100,120,120])])
+    record("V59F","带器件的说明页仍检查越界",
+           sg54.audit_aesthetics(mixed54)["counts"]["blocks"] > 0,"mixed")
+    import pcb_track_compare as tg55
+    ln55 = dict(netName="USB", layerId=1, startX=0, startY=1, endX=10, endY=11, width=5)
+    pieces55 = [dict(ln55, endX=4, endY=5),dict(ln55, startX=10, startY=11, endX=4, endY=5)]
+    record("V60A","同网共线分段和反向",not tg55.geometry_delta([ln55],pieces55),"split")
+    extra55 = tg55.geometry_delta([ln55],pieces55+[pieces55[0]])
+    record("V60B","重复覆线保留重数",len(extra55)==1 and extra55[0]["change"]=="extra"
+           and extra55[0]["xy"]==[0,1,4,5],"duplicate")
+    record("V60C","层、宽、网络、残桩分别检出",all(tg55.geometry_delta([ln55],[dict(ln55,**kw)])
+           for kw in [dict(layerId=2),dict(width=4),dict(netName="X"),dict(endY=12,endX=11)]),"fields")
+    def doc55(uid="u",hole=12):
+        import json
+        return chr(10).join(json.dumps(dict(type=t,id=t))+"||"+json.dumps(v)+"|" for t,v in [
+            ("DOCHEAD",dict(docType="PCB",uuid=uid)),("LINE",ln55),("VIA",dict(netName="USB",
+            centerX=0,centerY=1,holeDiameter=hole,viaDiameter=20,viaType="NORMAL"))])
+    record("V60D","过孔孔径差异",tg55.compare(doc55(),doc55())["match"]
+           and not tg55.compare(doc55(),doc55(hole=10))["match"],"via")
+    record("V60E","异板和无效输入拦截",rejected(tg55.compare,doc55(),doc55("z"))
+           and rejected(tg55.board,"") and rejected(tg55.board,doc55()*2)
+           and rejected(tg55.board,doc55(hole=25)),"invalid")
+    import pcb_pair_chain as pc56
+    def line56(x,y,a,b,l=1):
+        return dict(ln55,startX=x,startY=y,endX=a,endY=b,layerId=l)
+    one56 = [line56(0,0,3,4),line56(6,8,3,4,2)]
+    hole56 = {("USB",30000,40000,10000,20000):1}
+    res56 = pc56.chain(one56,hole56,"USB")
+    record("V61A","反向折线与普通过孔",abs(res56["length_mm"]-.254)<1e-9 and
+           res56["vias_mil"]==[[3,4]],"chain")
+    def bad56(lines):
+        return rejected(pc56.chain,lines,{},"USB")
+    a56=line56(0,0,10,0)
+    record("V61B","断段、支路与跨层断孔",bad56(one56) and
+           bad56([a56,line56(10,0,20,0),line56(10,0,10,1)]) and
+           bad56([a56,line56(11,0,12,0)]),"disconnect")
+    record("V61C","重复、折返与内部交点",all(bad56([a56,b]) for b in
+           [a56,line56(10,0,3,0),line56(5,-2,5,2)]) and
+           pc56.crosses((0,0),(8,0),(4,-1),(4,1)),"overlap")
+    record("V61D","孤环和不匹配孔",bad56([a56,line56(20,0,25,0),line56(25,0,25,5),
+           line56(25,5,20,0)]) and rejected(pc56.chain,[a56],hole56,"USB"),"island")
+    record("V61E","空网、同网、缺网拦截",rejected(pc56.measure,"","P","P")
+           and rejected(pc56.measure,"","","N") and rejected(pc56.chain,[a56],{},"N"),"net")
     if "--live" in sys.argv:
         test_live()
     fails = [r for r in RESULTS if not r[2]]

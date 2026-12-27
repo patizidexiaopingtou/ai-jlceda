@@ -59,7 +59,8 @@ const rd = (obj, fn, prop, defv) => {
   return (obj && obj[prop] !== undefined && obj[prop] !== null) ? obj[prop] : defv;
 };
 const numOrNull = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-const all = (await eda.sch_PrimitiveComponent.getAll()) || [];
+const all = await eda.sch_PrimitiveComponent.getAll();
+if (!Array.isArray(all)) throw Error("器件采集失败");
 const parts = [];
 const netflags = [];
 let sheet_bbox = null;
@@ -107,7 +108,8 @@ for (const c of all) {
   }
 }
 const texts = [];
-const rawTexts = (await eda.sch_PrimitiveText.getAll()) || [];
+const rawTexts = await eda.sch_PrimitiveText.getAll();
+if (!Array.isArray(rawTexts)) throw Error("文本采集失败");
 for (const t of rawTexts) {
   const tid = rd(t, 'getState_PrimitiveId', 'primitiveId', null);
   let bbox = null;
@@ -123,7 +125,8 @@ for (const t of rawTexts) {
   });
 }
 const wires = [];
-const rawWires = (await eda.sch_PrimitiveWire.getAll()) || [];
+const rawWires = await eda.sch_PrimitiveWire.getAll();
+if (!Array.isArray(rawWires)) throw Error("导线采集失败");
 for (const w of rawWires) {
   const wline = rd(w, 'getState_Line', 'line', null);
   if (!Array.isArray(wline) || wline.length < 4) continue;
@@ -235,6 +238,8 @@ try {
 return {
   docType: d.documentType,
   source: 'live',
+  page_uuid: d.uuid,
+  info_only_verified: all.length === 1 && sheet_bbox !== null && rawWires.length === 0,
   page: String(d.name || d.uuid || 'page-1'),
   unit: 'sch_api_10mil',
   sheet_bbox,
@@ -902,22 +907,32 @@ def audit_aesthetics(data, cfg=None):
                     f"连接器 {ref_c} 缺少清晰的接口引脚定义标注块（建议在模块框内就近列出 {ref_c} 接口用途、型号与逐脚网络定义）",
                     ref=ref_c)
 
-    block_cnt = sum(1 for x in issues if x["severity"] == "BLOCK")
-    warn_cnt = sum(1 for x in issues if x["severity"] == "WARN")
     comp_bbox_cnt = sum(1 for _ref, bb in comps if bb is not None)
     flag_bbox_cnt = sum(1 for _fid, _nm, bb in flag_boxes if bb is not None)
     text_bbox_cnt = sum(1 for _tid, _txt, bb in texts if bb is not None)
     if data.get("source") == "live":
         if len(comps) == 0 and seg_total == 0 and len(flags_in) == 0:
-            raise ValueError("在线原理图页未采集到任何器件、网络旗或导线（疑似空页或 API 结构变化），按 Fail-Closed 拒绝假 PASS")
+            if data.get("info_page") is True:
+                if (data.get("info_only_verified") is not True or not data.get("page_uuid")
+                        or not sheet or sheet[2] <= sheet[0] or sheet[3] <= sheet[1]
+                        or not texts or wires_in or not all(
+                            txt.strip() and bb and bb[2] > bb[0] and bb[3] > bb[1]
+                            for _, txt, bb in texts)):
+                    raise ValueError("说明页缺少有效图框、文本包络或完整的只读采集证据")
+                add("WARN", "SCH.AESTH.INFO_PAGE", "已声明纯说明页，仅检查版面")
+            else:
+                raise ValueError("在线原理图页未采集到任何器件、网络旗或导线（疑似空页或 API 结构变化），按 Fail-Closed 拒绝假 PASS")
         if (len(comps) > 0 and comp_bbox_cnt == 0) or (len(flags_in) > 0 and flag_bbox_cnt == 0):
             raise ValueError(
                 f"在线原理图页 BBox 采集全部失败（器件有框 {comp_bbox_cnt}/{len(comps)}、网络旗有框 {flag_bbox_cnt}/{len(flags_in)}），"
                 "无法可靠检查重叠/出框/穿本体，按 Fail-Closed 拒绝假 PASS"
             )
+    block_cnt = sum(1 for x in issues if x["severity"] == "BLOCK")
+    warn_cnt = sum(1 for x in issues if x["severity"] == "WARN")
     overall = "BLOCK" if block_cnt else ("PASS_WITH_WARN" if warn_cnt else "PASS")
     return {
         "overall": overall,
+        "page_uuid": data.get("page_uuid"),
         "page": data.get("page") or "page-1",
         "counts": {
             "components": len(comps),
@@ -1035,14 +1050,16 @@ try {{
     if (tabId && eda.dmt_EditorControl.waitForDocumentReady) {{
       await eda.dmt_EditorControl.waitForDocumentReady(tabId, 30000);
     }}
+    await eda.dmt_EditorControl.activateDocument(tabId);
     const one = await collectOne();
+    if (!one || one.page_uuid !== t.uuid) throw Error("原理图页 UUID 不符 " + t.uuid);
     if (one && !one.page) one.page = t.name || t.uuid;
     else if (one && t.name) one.page = `${{t.name}} (${{t.uuid}})`;
     pages.push(one);
   }}
 }} finally {{
   if (orig && orig.uuid) {{
-    try {{ await eda.dmt_EditorControl.openDocument(orig.uuid); }} catch (e) {{}}
+    try {{ const tab = await eda.dmt_EditorControl.openDocument(orig.uuid); await eda.dmt_EditorControl.activateDocument(tab); }} catch (e) {{}}
   }}
 }}
 return {{ pages }};
@@ -1087,10 +1104,68 @@ def diff_aesthetics_reports(base_rep, cur_rep):
     }
 
 
+def check_source_ids(text):
+    """Check one flattened SCH_PAGE, not an append-only project history."""
+    ids, uuid, clashes = {}, None, []
+    lines = text.rstrip().split("\n")
+    for line_no, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        header, sep, body = line.rstrip().partition("||")
+        if not sep or (line_no != len(lines) and not body.endswith("|")):
+            raise ValueError(f"第 {line_no} 行记录不完整")
+        h, v = json.loads(header), json.loads(body[:-1] if body.endswith("|") else body)
+        if not isinstance(h, dict) or not isinstance(v, dict) or not h.get("type"):
+            raise ValueError(f"第 {line_no} 行不是当前状态记录")
+        kind = h["type"]
+        if kind == "DOCHEAD":
+            if uuid or ids or v.get("docType") != "SCH_PAGE" or not v.get("uuid"):
+                raise ValueError("仅接受单页 SCH_PAGE 当前快照")
+            uuid = v["uuid"]
+            continue
+        key = h.get("id")
+        if not uuid or not isinstance(key, str) or not key:
+            raise ValueError(f"第 {line_no} 行缺少页头或图元 ID")
+        if key in ids:
+            clashes.append((key, ids[key], (kind, line_no)))
+        else:
+            ids[key] = (kind, line_no)
+    if not uuid or not ids:
+        raise ValueError("无有效图元")
+    return {"page_uuid": uuid, "unique_ids": len(ids), "duplicate_ids": clashes}
+
+
+def diff_page_sets(base, current):
+    def indexed(rows):
+        if not isinstance(rows, list) or not rows:
+            raise ValueError("缺少多页报告")
+        result = {}
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("issues"), list):
+                raise ValueError("多页报告内容无效")
+            key = row.get("page_uuid") or row.get("page")
+            if not key or key in result:
+                raise ValueError("图页标识缺失或重复")
+            result[key] = row
+        return result
+
+    previous = indexed(base.get("pages") if isinstance(base, dict) else None)
+    now = indexed(current)
+    if previous.keys() != now.keys():
+        raise ValueError("图页集合与基线不一致，请核对增删页或重新采集基线")
+    for key, rep in now.items():
+        rep["delta"] = diff_aesthetics_reports(previous[key], rep)
+    return {k: sum(r["delta"][k] for r in current)
+            for k in ("new_blocks", "new_warns", "resolved_count", "unchanged_count")}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="原理图美观性与可读性轻量守卫（零前置 spec，离线/内置 CLI 只读；支持 --baseline 增量差分）")
     ap.add_argument("--input", help="离线原理图 JSON（不传则经内置 CLI 只读采集当前原理图页）")
     ap.add_argument("--page", help="在线模式下指定原理图页名或 UUID（检完自动恢复原页签）")
+    ap.add_argument("--check-source", help="仅校验单页当前源码快照的记录与跨类型 ID 唯一性")
+    ap.add_argument("--info-page", action="append", default=[], metavar="UUID",
+                    help="按 UUID 声明已核对的纯说明页，可重复传入")
     ap.add_argument("--all-pages", action="store_true", help="在线模式下遍历当前原理图全部图页（检完自动恢复原页签）")
     ap.add_argument("--baseline", help="上次体检报告 JSON（增量模式：仅输出新增问题，跳过历史未变项）")
     ap.add_argument("--json-out", help="完整报告输出路径（默认拒绝覆盖）")
@@ -1098,10 +1173,24 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         cfg = load_aesthetics_rules()
+        if a.check_source:
+            if a.input or a.page or a.all_pages or a.info_page or a.baseline:
+                raise ValueError("--check-source 是单独的离线预检模式")
+            result = check_source_ids(Path(a.check_source).read_text(encoding="utf-8-sig"))
+            if a.json_out:
+                _write_json(a.json_out, result, overwrite=a.overwrite)
+            print(json.dumps(result, ensure_ascii=False))
+            return int(bool(result["duplicate_ids"]))
         if a.input:
             raws = [json.loads(Path(a.input).read_text(encoding="utf-8"))]
         else:
             raws = _fetch_live(page_filter=a.page, all_pages=a.all_pages)
+        if not raws or any(not isinstance(raw, dict) for raw in raws):
+            raise ValueError("未采集到有效图页")
+        if set(a.info_page) - {raw.get("page_uuid") for raw in raws}:
+            raise ValueError("声明的说明页 UUID 未采集到")
+        for raw in raws:
+            raw["info_page"] = raw.get("page_uuid") in a.info_page
         reps = [audit_aesthetics(raw, cfg) for raw in raws]
         if len(reps) > 1:
             combined = {
@@ -1112,6 +1201,9 @@ def main(argv=None):
                 "total_blocks": sum(r["counts"]["blocks"] for r in reps),
                 "total_warns": sum(r["counts"]["warns"] for r in reps),
             }
+            if a.baseline:
+                combined["delta"] = diff_page_sets(json.loads(Path(a.baseline).read_text(encoding="utf-8")), reps)
+                print("多页增量", combined["delta"])
             if a.json_out:
                 _write_json(a.json_out, combined, overwrite=a.overwrite)
             for rep in reps:
@@ -1121,11 +1213,15 @@ def main(argv=None):
                 for it in rep["issues"][:15]:
                     tag = "【阻断级】" if it["severity"] == "BLOCK" else "【整理项】"
                     print(f"  {tag} [{it['code']}] {it['detail']}")
+            if a.baseline:
+                return int(combined["delta"]["new_blocks"] > 0)
             return 1 if combined["overall"] == "BLOCK" else 0
         rep = reps[0]
         delta = None
         if a.baseline:
             base_rep = json.loads(Path(a.baseline).read_text(encoding="utf-8"))
+            if rep.get("page_uuid") and base_rep.get("page_uuid") and rep["page_uuid"] != base_rep["page_uuid"]:
+                raise ValueError("页 UUID 与基线不一致")
             delta = diff_aesthetics_reports(base_rep, rep)
             rep["delta"] = delta
         if a.json_out:
