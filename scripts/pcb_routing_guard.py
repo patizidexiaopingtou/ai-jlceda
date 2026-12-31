@@ -32,6 +32,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 RULES_PATH = ROOT / "data" / "design-rules.json"
 sys.path.insert(0, str(HERE))
+import pcb_escape as escape
 import cli_client as bc  # noqa: E402  # 纯内置 CLI 通道
 
 DOC_TYPE_PCB = 3
@@ -88,7 +89,7 @@ for (const v of vias) {
 const pads = (await eda.pcb_PrimitivePad.getAll()) || [];
 for (const p of pads) {
   const hole = typeof p.getState_Hole === 'function' ? p.getState_Hole() : p.hole;
-  const hDia = hole && typeof hole.diameter === 'number' ? hole.diameter : null;
+  const hDia = (hole && typeof hole.diameter === 'number') ? hole.diameter : (Array.isArray(hole) && typeof hole[1] === 'number' ? hole[1] : null);
   if (!hDia) continue;
   const id = typeof p.getState_PrimitiveId === 'function' ? p.getState_PrimitiveId() : (p.primitiveId || null);
   const net = typeof p.getState_Net === 'function' ? p.getState_Net() : (p.net || '');
@@ -262,7 +263,12 @@ if (eda.pcb_PrimitiveFill && typeof eda.pcb_PrimitiveFill.getAll === 'function')
       const poly = typeof fl.getState_ComplexPolygon === 'function' ? fl.getState_ComplexPolygon() : fl.complexPolygon;
       const src = poly && typeof poly.getSource === 'function' ? poly.getSource() : (Array.isArray(poly) ? poly : null);
       if (Array.isArray(src) && src.length >= 2 && typeof src[0] === 'number' && typeof src[1] === 'number') {
-        fill_centers.push({ net, layer: Number(layer), x: src[0], y: src[1] });
+        const nums = src.filter(v => typeof v === 'number' && Number.isFinite(v));
+        const fxs = [], fys = [];
+        for (let i = 0; i + 1 < nums.length; i += 2) { fxs.push(nums[i]); fys.push(nums[i + 1]); }
+        const rec = { net, layer: Number(layer), x: src[0], y: src[1] };
+        if (fxs.length >= 2) rec.bbox = [Math.min(...fxs), Math.min(...fys), Math.max(...fxs), Math.max(...fys)];
+        fill_centers.push(rec);
       }
     }
   } catch (e) {}
@@ -388,6 +394,7 @@ for (const v of rawVias) {
 
 const pad_centers = [];
 const pads_td = [];
+const padById = new Map();
 const rawPads = (await eda.pcb_PrimitivePad.getAll()) || [];
 for (const p of rawPads) {
   const id = String(rd(p, 'getState_PrimitiveId', 'primitiveId', '') || ('pad_' + pads_td.length));
@@ -419,7 +426,10 @@ for (const p of rawPads) {
   }
   if (x !== null && y !== null) {
     const isTh = (hDia > 0) || (layer === 12);
-    pad_centers.push({ net, x, y, layer, is_th: isTh, width_mil: pw, height_mil: ph, rotation: rot });
+    const padEntry = { id, net, x, y, layer, is_th: isTh, width_mil: pw, height_mil: ph,
+      rotation: rot, shape, pad_number: rd(p,'getState_PadNumber','padNumber',null) };
+    pad_centers.push(padEntry);
+    padById.set(id, padEntry);
     pads_td.push({ id, net, pad_number: rd(p,'getState_PadNumber','padNumber',null), plated: rd(p,'getState_Metallization','metallization',null), hole_shape: hole, layer: layer || 1, x, y, w: pw || 0, h: ph || 0, rotation: rot, shape, hole: hDia, is_th: isTh });
   }
 }
@@ -519,7 +529,12 @@ if (eda.pcb_PrimitiveFill && typeof eda.pcb_PrimitiveFill.getAll === 'function')
       const poly = rd(fl, 'getState_ComplexPolygon', 'complexPolygon', null);
       const src = poly && typeof poly.getSource === 'function' ? poly.getSource() : (Array.isArray(poly) ? poly : null);
       if (Array.isArray(src) && src.length >= 2 && typeof src[0] === 'number' && typeof src[1] === 'number') {
-        fill_centers.push({ net, layer: Number(layer), x: src[0], y: src[1] });
+        const nums = src.filter(v => typeof v === 'number' && Number.isFinite(v));
+        const fxs = [], fys = [];
+        for (let i = 0; i + 1 < nums.length; i += 2) { fxs.push(nums[i]); fys.push(nums[i + 1]); }
+        const rec = { net, layer: Number(layer), x: src[0], y: src[1] };
+        if (fxs.length >= 2) rec.bbox = [Math.min(...fxs), Math.min(...fys), Math.max(...fxs), Math.max(...fys)];
+        fill_centers.push(rec);
       }
     }
   } catch (e) {}
@@ -574,6 +589,8 @@ for (const c of comps) {
       for (const p of pins) {
         const pid = rd(p, 'getState_PrimitiveId', 'primitiveId', null);
         if (!pid) continue;
+        const matchedPad = padById.get(String(pid));
+        if (matchedPad && ref) matchedPad.ref = ref;
         const pb = await eda.pcb_Primitive.getPrimitivesBBox([pid]);
         if (pb && typeof pb.minX === 'number' && typeof pb.maxX === 'number') {
           minX = Math.min(minX, pb.minX); minY = Math.min(minY, pb.minY);
@@ -1097,7 +1114,7 @@ def _polyline_arc_endpoints(poly):
     return eps
 
 
-def check_routing_angles(data, cfg, exempt_nets=None, allow_right_angle=False):
+def check_routing_angles(data, cfg, exempt_nets=None, allow_right_angle=False, candidate_vias=None):
     """检查铜层走线稳定性与效率：零锐角、零 90° L 形直角、零任意角度斜线、零悬空残线，及长 45° 斜线/回流地孔/双层割地/过多过孔告警。
 
     exempt_nets: 可选网络名集合（如 RF 天线/异形铜皮网），豁免 NON_45_ANGLE 与 RIGHT_ANGLE（锐角<80°与悬空残线永不豁免）。
@@ -1289,6 +1306,7 @@ def check_routing_angles(data, cfg, exempt_nets=None, allow_right_angle=False):
             raise ValueError(f"tracks[{idx}] 缺少有效坐标或整数 layer")
         add_seg(t.get("net") or "", t["layer"], str(t.get("id") or f"T_{idx}"), *vals)
 
+    escape_tracks = list(tracks)
     for idx, pl in enumerate(polylines):
         if not isinstance(pl, dict) or not isinstance(pl.get("layer"), int):
             raise ValueError(f"polylines[{idx}] 缺少对象结构或整数 layer")
@@ -1298,6 +1316,7 @@ def check_routing_angles(data, cfg, exempt_nets=None, allow_right_angle=False):
             arc_eps[(pnet, int(pl["layer"]))].append(ep)
         for si, (a, b) in enumerate(_expand_polyline(pl)):
             add_seg(pnet, pl["layer"], f"{pid}#{si}", a[0], a[1], b[0], b[1])
+            escape_tracks.append(dict(pl, id=f"{pid}#{si}", x1=a[0], y1=a[1], x2=b[0], y2=b[1]))
 
     violations = []
     warnings = []
@@ -1420,6 +1439,18 @@ def check_routing_angles(data, cfg, exempt_nets=None, allow_right_angle=False):
         def _is_on_arc_ep(px0, py0):
             return any(math.hypot(px0 - ax, py0 - ay) <= snap_tol for ax, ay in layer_arc_eps)
 
+        layer_fill_boxes = [
+            fc["bbox"] for fc in (data.get("fill_centers") or [])
+            if isinstance(fc, dict) and str(fc.get("net") or "").strip() == net
+            and fc.get("layer") == layer and isinstance(fc.get("bbox"), (list, tuple)) and len(fc["bbox"]) == 4
+        ]
+
+        def _is_inside_fill(px0, py0):
+            return any(
+                (b[0] - snap_tol) <= px0 <= (b[2] + snap_tol) and (b[1] - snap_tol) <= py0 <= (b[3] + snap_tol)
+                for b in layer_fill_boxes
+            )
+
         for ni, edges in adj.items():
             if len(edges) < 2:
                 continue
@@ -1474,7 +1505,7 @@ def check_routing_angles(data, cfg, exempt_nets=None, allow_right_angle=False):
                 if len(edges) != 1:
                     continue
                 nx, ny = nodes[ni]
-                if _is_on_pad(nx, ny) or _is_inside_pad_copper(nx, ny) or _is_on_via(nx, ny) or _is_on_arc_ep(nx, ny):
+                if _is_on_pad(nx, ny) or _is_inside_pad_copper(nx, ny) or _is_on_via(nx, ny) or _is_on_arc_ep(nx, ny) or _is_inside_fill(nx, ny):
                     continue
                 _o, tid_s, vx_s, vy_s = edges[0]
                 _emit(dangling_sev, {
@@ -1945,6 +1976,11 @@ def check_routing_angles(data, cfg, exempt_nets=None, allow_right_angle=False):
                         "trace_width_mil": round(half_w * 2 * coord_to_mil, 2),
                     })
 
+    # 试排时旧孔只提供回流参考，新孔参与禁区判定。检查整板时覆盖全部孔。
+    checked_vias = (data.get("via_centers") or []) if candidate_vias is None else candidate_vias
+    extra, escape_scope = escape.check(data, escape_tracks, checked_vias)
+    for rec in extra:
+        _emit(rec["severity"], rec)
     all_findings = violations + warnings
     acute_cnt = sum(1 for v in violations if v["code"] == "PCB.ROUTE.ACUTE_ANGLE")
     right_cnt = sum(1 for v in all_findings if v["code"] == "PCB.ROUTE.RIGHT_ANGLE")
@@ -1974,6 +2010,7 @@ def check_routing_angles(data, cfg, exempt_nets=None, allow_right_angle=False):
         "concentric_via_count": conc_via_cnt,
         "via_in_smd_pad_count": via_smd_cnt,
         "pad_corner_exit_count": pad_exit_cnt,
+        "escape_scope": escape_scope,
         "pad_grazing_count": pad_grazing_cnt,
         "teardrop_candidate_count": len(teardrop_candidates),
         "pad_micro_stub_count": stub_cnt,
@@ -2050,6 +2087,7 @@ def _routing_issue_sig(it):
         round(float(it["x"]), 1) if has_xy else None,
         round(float(it["y"]), 1) if has_xy else None,
         "" if has_xy else str(it.get("track_id") or ""),
+        str(it.get("ref") or ""), tuple(it.get("end") or []), tuple(it.get("expected") or []),
     )
 
 
@@ -3238,6 +3276,7 @@ def audit_pcb_all(
     explicit_pairs=None,
     exempt_nets=None,
     allow_right_angle=False,
+    with_jlc_dfm=False,
     routing_cfg=None,
     placement_cfg=None,
     silk_cfg=None,
@@ -3315,7 +3354,14 @@ def audit_pcb_all(
     else:
         gates["check_power_widths"] = {"status": "SKIPPED", "blocks": 0, "warnings": 0, "summary": "未传 --power-rules"}
 
-    if "silk_attrs" in board_data or "silk_strings" in board_data:
+    if with_jlc_dfm:
+        gates["check_silkscreen"] = {
+            "status": "SKIPPED",
+            "blocks": 0,
+            "warnings": 0,
+            "summary": "已启用 --with-jlc-dfm：丝印距焊盘/距孔/线宽交由嘉立创 DFM 客户端检测，避免双口径冲突",
+        }
+    elif "silk_attrs" in board_data or "silk_strings" in board_data:
         sk_rep = check_silkscreen(board_data, scfg)
         reports["check_silkscreen"] = sk_rep
         gates["check_silkscreen"] = {
@@ -3539,7 +3585,7 @@ def main(argv=None):
     vp.add_argument("--json-out", help="完整核对报告输出路径")
     vp.add_argument("--overwrite", action="store_true", help="允许覆盖已有报告文件")
 
-    vf = sub.add_parser("verify-frozen", help="旧板增量改版冻结守卫：断言未变动网络的既有器件/走线/过孔 100% 未被误改（PC-12）")
+    vf = sub.add_parser("verify-frozen", help="旧板增量改版冻结守卫：断言未变动网络的既有器件/走线/过孔 100%% 未被误改（PC-12）")
     vf.add_argument("--baseline", required=True, help="改版前 snapshot-board 生成的原板基线 JSON")
     vf.add_argument("--current", required=True, help="改版后 snapshot-board 生成的当前快照 JSON")
     vf.add_argument("--mutable-nets", help="允许变动的网络列表（逗号分隔字符串，或 JSON 数组文件路径）")
@@ -3595,6 +3641,7 @@ def main(argv=None):
     aa.add_argument("--pairs", help="可选：逗号分隔差分对，如 '485A:485B'")
     aa.add_argument("--exempt-nets", help="可选：工程豁免网络列表")
     aa.add_argument("--allow-right-angle", action="store_true", help="低速板将 90° L 形直角降级为 WARN")
+    aa.add_argument("--with-jlc-dfm", action="store_true", help="后续使用嘉立创 DFM 客户端复检时，跳过与 DFM 冲突的离线丝印几何检查")
     aa.add_argument("--json-out", help="完整综合审计报告输出路径")
     aa.add_argument("--overwrite", action="store_true", help="允许覆盖已有报告文件")
 
@@ -3759,6 +3806,7 @@ def main(argv=None):
                 explicit_pairs=pairs_arg,
                 exempt_nets=exempt_nets,
                 allow_right_angle=bool(a.allow_right_angle),
+                with_jlc_dfm=bool(a.with_jlc_dfm),
                 routing_cfg=cfg,
                 placement_cfg=pcfg,
                 silk_cfg=scfg,
@@ -3838,7 +3886,7 @@ def main(argv=None):
             for w in rep["warnings"][:20]:
                 print(f"  - [WARN][{w['code']}] {w['detail']}")
             return 0
-        raw = json.loads(Path(a.input).read_text(encoding="utf-8")) if a.input else _fetch_live(LIVE_ROUTING_JS)
+        raw = json.loads(Path(a.input).read_text(encoding="utf-8")) if a.input else _fetch_live(LIVE_BOARD_SNAPSHOT_JS)
         exempt_nets = {n.strip() for n in str(a.exempt_nets).split(",") if n.strip()} if getattr(a, "exempt_nets", None) else None
         full_rep = check_routing_angles(raw, cfg, exempt_nets=exempt_nets, allow_right_angle=bool(getattr(a, "allow_right_angle", False)))
         rep = full_rep
@@ -3912,6 +3960,8 @@ def main(argv=None):
                     f"｜焊盘 ({it['x']},{it['y']}) 擦边接入：走线中心线在焊盘外沿外 {it['centerline_outside_mil']}mil"
                     f"（线宽 {it['trace_width_mil']}mil，无主线进盘，存在阻焊偏位/虚连隐患，请拉入焊盘中心）"
                 )
+            if code in ("PCB.ROUTE.BODY_KEEPOUT", "PCB.ROUTE.BODY_REVIEW", "PCB.ROUTE.PAD_SIDE_EXIT"):
+                return f"  - {prefix}[{code}] 网络 {net_s}｜层 {it['layer']}｜图元 {it['track_id']}｜{it['detail']}"
             if code == "PCB.ROUTE.PAD_CORNER_EXIT":
                 sugg = f"（建议沿轴向先居中直出 ≥{it['suggested_axial_exit_mm']}mm 后再转 45°）" if it.get("suggested_axial_exit_mm") else ""
                 if it.get("kind") == "diagonal_from_pad":

@@ -1,0 +1,109 @@
+[
+  {
+    "id": "pin",
+    "when": [
+      "PIN_NET",
+      "NC_CONNECTED",
+      "SYNC_CHANGE",
+      "SCH_PCB_DIFF"
+    ],
+    "problem": "两边都把反馈脚接到输出，或 NC 被接地",
+    "action": "从功能脚重新展开独立意图，比较两个快照，禁止覆盖",
+    "verify": "重算逐脚差异并复查 NC",
+    "evidence": "synthetic",
+    "hardware_verified": false
+  },
+  {
+    "id": "up",
+    "when": [
+      "PULLUP_RANGE"
+    ],
+    "problem": "同线两只上拉只计算了一只",
+    "action": "合并并联支路，按两端容差复算",
+    "verify": "同时核查上升时间和灌电流边界",
+    "evidence": "synthetic",
+    "hardware_verified": false
+  },
+  {
+    "id": "off",
+    "when": [
+      "INJECTION",
+      "RAIL_LIFT_RISK",
+      "NO_OFF_MODEL"
+    ],
+    "problem": "发送端上电，接收端电源已关",
+    "action": "分开核实钳位和 Ioff，列出共享关断电源的全部支路",
+    "verify": "核查关断负载与轨电压实测",
+    "evidence": "synthetic",
+    "hardware_verified": false
+  },
+  {
+    "id": "sequence",
+    "when": [
+      "TIMING_WINDOW",
+      "MISSING_EVENT",
+      "NO_EFFECTIVE_CAP"
+    ],
+    "problem": "只看开机典型值，漏掉掉电或偏压降容",
+    "action": "补齐状态区间，按最早和最晚事件重算",
+    "verify": "复查全部边界并留波形",
+    "evidence": "synthetic",
+    "hardware_verified": false
+  },
+  {
+    "id": "tee",
+    "when": [
+      "drawing"
+    ],
+    "problem": "支路重复绕到两端造成假四通",
+    "action": "出口相向且通道净空时，优先主干加 T 结",
+    "verify": "从实际分段反查触点和未声明脚",
+    "evidence": "synthetic",
+    "hardware_verified": false
+  },
+  {
+    "id": "lane",
+    "when": [
+      "BUSY",
+      "REROUTE"
+    ],
+    "problem": "普通网抢占瓶颈导致后续无解",
+    "action": "保留无关候选，交换先后次序或在允许窗口移动串件",
+    "verify": "复核整批间距、原有铜和截面余量",
+    "evidence": "synthetic",
+    "hardware_verified": false
+  },
+  {
+    "id": "exit",
+    "when": [
+      "contest"
+    ],
+    "problem": "端头侧出或穿越器件下方",
+    "action": "核实方向和本体框，局部旋转或重排，禁止放松禁区",
+    "verify": "复查出线方向、线宽、过孔外径和禁走层",
+    "evidence": "synthetic",
+    "hardware_verified": false
+  },
+  {
+    "id": "plane",
+    "when": [
+      "GAP"
+    ],
+    "problem": "已接地的大铜面仍有局部挖空",
+    "action": "按缺口坐标逐段叠图，区分孔洞与长分割，优先重排相邻普通网",
+    "verify": "同版重铺并复算，保留有意挖空及参考回流的专项判断",
+    "evidence": "historical_geometry",
+    "hardware_verified": false
+  },
+  {
+    "id": "split",
+    "when": [
+      "MIXED"
+    ],
+    "problem": "跨层孔把两个网并到一块铜",
+    "action": "核实钻孔电镀、坐标转换和正负片，逐锚点定位",
+    "verify": "确认铜岛没有混网后重新判定",
+    "evidence": "synthetic",
+    "hardware_verified": false
+  }
+]

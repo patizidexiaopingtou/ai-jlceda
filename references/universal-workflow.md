@@ -1,5 +1,7 @@
 # 资深硬件工程师全流程实战 SOP（先干什么 → 怎么干 → 怎么验）· R2
 
+> **DFM 执行者约定**　先按 《主副协同规范》 分派。下文所有 DFM 命令均由已指定的副模型执行。主模型只验收证据，超时不接管。用户明确另有安排时按其要求执行。
+
 > 面向真实硬件研发全生命周期，统一整合 **L0/L1/L2 三档任务分级** 与 **双轨接手分诊（轨道 A：从零新板 / 轨道 B：接手已有旧板排错改版）**。核心铁律：**每一阶段只在前一阶段硬门禁全绿后才进入下一步；绝不靠猜尺寸、自动布线或单一 DRC=0 草率放行。** 不含：自动下单、外部上传、实机仪器操作与官方安规/EMC 认证。
 
 ## 目录
@@ -79,9 +81,12 @@
 - **先干什么**：**绝不以单一 `DRC = 0` 放行！** 一次拉取全板快照，完成电气、结构/布局、布线/差分、载流、丝印与制造七维交叉验收。
 - **怎么干与怎么验证**：
   1. `pcb_routing_guard.py snapshot-board --out board.json` 一次拉取全板统一快照；
-  2. `pcb_routing_guard.py audit-all --input board.json --baseline mech_baseline.json [--placement-rules ...] [--power-rules ...]` 一键跑齐七维（`verify-holes` + `check-overlaps` + `check-placement` + `check-routing` + `check-diff-pairs` + `check-power-widths` + `check-silkscreen`）→ **全部已启门禁 `0 BLOCK`**，并逐项人工审阅 WARN（盘中孔盖油/塞孔、贴边结构件、位号 `0°` 朝向与连接器引脚丝印、割地/回流地孔）；
+  2. `pcb_routing_guard.py audit-all --input board.json --baseline mech_baseline.json [--with-jlc-dfm --placement-rules ... --power-rules ...]` 一键跑齐电气与结构守卫（`verify-holes` + `check-overlaps` + `check-placement` + `check-routing` + `check-diff-pairs` + `check-power-widths`；若后续用嘉立创 DFM 客户端复检，**加 `--with-jlc-dfm` 跳过与 DFM 冲突的离线丝印几何检查**）→ **全部已启门禁 `0 BLOCK`**，并逐项人工审阅 WARN（盘中孔盖油/塞孔、贴边结构件、割地/回流地孔）；
   3. `pcb_routing_guard.py render-svg --input board.json --out board_preview.svg` 离线视觉复核 + `drc_check.py` **严格 0 错误**（确认规则未放宽且 `Netlist/Connection Error = 0`）；
-  4. **制造导出与独立反推（L2 制板）**：`export_gerber.py` + `gerber_guard.py`、`export_bom_cpl.py` + `bom_cpl_guard.py check` 均退出码 `0` → `workflow.py confirm` 原话确认 G1–G5 → `release.py --apply` 本地封存（永不下单、永不上传）。
+  4. **制造导出与嘉立创 DFM 权威复检（L2 制板）**：
+     - **Windows 有嘉立创 DFM 客户端时（主流程）**：由指定执行者运行 `jlc_dfm_check.py run --from-eda --out-dir <工程目录/dfm-check> --json-out <工程目录/dfm-check/dfm_summary.json>` 一键导出 Gerber、跑全量 PCB DFM 并导出解析 `dfm.zip`（线路/阻焊/丝印/钻孔制造几何一律以嘉立创 DFM 为准，不再与 `gerber_guard.py` 近似几何反推冲突；仅用 `gerber_guard.py <zip> --structure-only` 校验包结构完整性）。
+     - **无 DFM 客户端环境（降级保底）**：运行 `export_gerber.py` + `gerber_guard.py <zip> --process process.json`。
+     - 配合 `export_bom_cpl.py` + `bom_cpl_guard.py check` 均退出码 `0` → `workflow.py confirm` 原话确认 G1–G5 → `release.py --apply` 本地封存（永不下单、永不上传）。
 - **不过怎么退**：任一维 `BLOCK` → 回退对应 P2/P3 修复后**重新导出全新制造包并重新确认**（旧确认自动 `STALE` 失效）。
 
 ### Phase 6｜首版 Bring-Up 与四要素 ECO 闭环（L1）
@@ -98,6 +103,6 @@
 | **G2 库/封装** | S4 | 全板 MPN/封装/引脚/EPAD 锁定 + 关联 PCB `Netlist Error = 0`（`SC-06`/`SC-11`） |
 | **G3 布局** | P2 | `rules_check.py --live` 0 BLOCK + `mech_baseline.json` + `check-overlaps`/`check-placement` 0 BLOCK（`PC-08`） |
 | **G4 PCB** | P4 | `snapshot-board` + `audit-all` 0 BLOCK + `render-svg` 预览 + `drc_check.py` 0 错 + 人工审 WARN |
-| **G5 导出放行** | M2 | `gerber_guard.py` + `bom_cpl_guard.py` 0 BLOCK → `release.py --apply` 本地封存 |
+| **G5 导出放行** | M2 | `jlc_dfm_check.py`（有客户端主流程）或 `gerber_guard.py`（无客户端降级）+ `bom_cpl_guard.py` 0 BLOCK → `release.py --apply` 本地封存 |
 
 - **门禁状态机（`workflow.py`，dialogue 模式）**：`confirm` 须带用户原话 `--user-reply`（拒占位符与代填）；通过(1)须 `--bind` 工程目录内相对路径文件并记 sha256；前序未 `CONFIRMED` 不得确认后序；被绑定文件任一改动或通过后再写 2/3，该门禁及后续全部门禁自动失效（`STALE`/`PENDING`）。`release.py` 封存前当场重跑复核并校验哈希未变、报告剥离绝对路径。

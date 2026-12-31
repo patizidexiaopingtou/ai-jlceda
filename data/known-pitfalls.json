@@ -463,6 +463,48 @@
       "symptom": "通过内置 CLI 执行大工程动前备份与复杂同步时易踩两类通道陷阱：(1) 对 getDocumentFile()/getProjectFile() 返回的 ZIP Blob 调用 file.text() 会按 UTF-8 替换非法字节，导致写盘后的备份 ZIP 永久损毁无法解压；(2) 将原理图三参 ERC、切板 openDocument、importChanges、rebuildAllCopperRegions、pcb_Drc.checkDetailed 与 save 合并塞进单次 CLI exec 时，大板极易超过 180s 触发 REQUEST_TIMEOUT，但渲染进程仍可能已实际执行完毕，盲目重放脚本会引发重复写入或状态错乱",
       "countermeasure": "(1) 读取任何二进制导出 File（ZIP/Gerber/工程包）严禁使用 file.text()，必须经 file.arrayBuffer() 转 Base64 回传落盘，并用 zipfile.testzip() 校验压缩包完整无损；(2) 大工程写前备份、原理图变更、切板同步与重铺铜 DRC 须拆分为多段短平快独立 exec（单次聚焦单一重操作）；一旦发生 REQUEST_TIMEOUT，严禁直接重放有副作用脚本，必须先执行轻量只读探针回读当前文档与目标图元真实状态后再决定续跑步骤",
       "evidence": "2026-12-25 EDA 4.1.140 447 器件大板实测：file.text() 导出备份 ZIP 触发 BadZipFile，改用 arrayBuffer()+Base64 落盘后 1.42MB 备份包通过 zipfile.testzip() 校验；复合同步脚本在 180s 报 REQUEST_TIMEOUT 后未盲目重试，经 29s 只读探针确认 8/8 电阻已成功同步为 R0603，随后分段重铺与 DRC 34s 干净收口"
+    },
+    {
+      "id": "PC-22",
+      "area": "pcb",
+      "symptom": "在 EDA 中批量下调焊盘单边阻焊扩展（solderMaskAndPasteMaskExpansion）以消除嘉立创 DFM 阻焊桥（bridge < 4mil，常见于 0.4mm pitch QFN 细脚 3.87~3.94mil 或铜距 >=6mil 但默认 2mil 单边扩展吃掉桥宽的器件间异网焊盘）时，若将 getState_SolderMaskAndPasteMaskExpansion() 返回的原对象直接合并回传给 pcb_PrimitivePad.modify()，其中值为 -3937（跟随规则的内部哨兵值）的 topPasteMask/bottomPasteMask 字段会导致 modify 静默不生效，topSolderMask 仍停留在 2mil 而不抛异常；且 DFM 采样截断会先暴露最窄一批封装，清完后才露出下一批 3.92~3.99mil 细脚",
+      "countermeasure": "修改焊盘阻焊扩展时必须传入嵌套对象 { solderMaskAndPasteMaskExpansion: { topSolderMask: target, bottomSolderMask: cur.bottomSolderMask ?? 2 } }（严禁扁平传键，且严禁回传 -3937 锡膏哨兵值，以防静默失效或误覆写锡膏层），写后立刻经 pcb_PrimitivePad.get(id) 回读确认 topSolderMask 已生效且原 topPasteMask 完好保留；按实测值分档微调（0.4mm 密脚封装 2.0→1.5mil，铜距 >=6mil 的器件间窄桥/异网近开窗露线 2.0→1.0mil，均在板厂合法范围内且零动器件/走线）；首轮重跑 DFM 后须再 inspect bridge/coverage 确认无截断后新露出的细脚封装红项",
+      "evidence": "2026-12-29 EDA 4.1.140 447 器件 2 层主板实测：首轮回传含 topPasteMask:-3937 对象致 10 颗器件间焊盘静默保持 2mil；改传仅含阻焊键对象后回读 10/10 生效且 -3937 保留；两轮共优化 102 颗焊盘（两颗 0.4mm QFN + 5 对器件间窄桥含 2 处异网 2.27/2.71mil 高危），全板阻焊桥由 2.27mil 提升至 4.25mil，DFM bridge 红项 100% 清零且原生 DRC 0 错"
+    },
+    {
+      "id": "PC-23",
+      "area": "pcb",
+      "symptom": "批量将全板 4.0mil 细走线提宽以清零嘉立创 DFM lines 红项（<=4.0mil 报红）时易踩三类坑：(1) 离线预检只按固定 5mil 线距算余量，未区分 Track-to-Via / Fill-Region 的 6mil 规则门限及双侧 4.0mil 线同时加宽的叠加收缩，导致局部触发数十条 Clearance Error；(2) 原生 DRC 报错中返回的 obj 编号（如 e48349）为内部临时展示号而非真实 16 位 hex primitiveId，且 errs[].x/y 单位为 10mil（需乘 10 才是 EDA mil 坐标），直接按展示号调 modify 会 0 命中；(3) 修改线宽时同网同层共线段自动合并（呼应 PC-05）会导致少量原 ID 失效漏改",
+      "countermeasure": "离线迭代提宽预检须按新线宽双侧叠加与目标对象类型（线/盘 vs 过孔/铜区）分门限核算；对触发原生 DRC 的紧距线段，一律按 (net, layer, drc.x*10, drc.y*10) 坐标匹配实时线段并阶梯回调至 4.5→4.2→4.15mil（严格 >4.0mil 脱离 DFM 红线同时满足 DRC 间距）；收尾遍历 pcb_PrimitiveLine.getAll() 确认 w<=4.05mil 归零后再复跑 drc_check.py",
+      "evidence": "2026-12-29 EDA 4.1.140 2 层主板实测：391 条 4.0mil 线首轮提宽至 5.0/4.5mil 后 26 条紧距段触碰 5mil/6mil 门限触发 28 条 DRC，按 drc 展示号 0 命中，改用 drc.x*10/y*10 坐标精确匹配并阶梯回调至 4.15~4.4mil、同步补提 3 条合并漏网线后，原生 DRC 0 错误且 DFM lines 最小线宽由 4.0mil 升至 4.15mil 红项 100% 清零"
+    },
+    {
+      "id": "PC-24",
+      "area": "pcb",
+      "symptom": "在 2 层密板中移出 DFM via2pad/hole_on_pad 高危贴片过孔时存在三类隐蔽陷阱：(1) 移孔顾问默认 6mil 同网焊盘外铜环净距较严，部分仅需缩环（如 16/25→12/20mil）或沿既有线微滑 4~10mil 即可脱离红线的过孔被标为局部夹死；(2) board.json 常规障碍未涵括独立 Fill Region 实心填充边界，过孔落入看似空旷区可能擦碰异网 Fill Region 报 Fill Region to Via/Hole；(3) 移孔时仅盯钻孔距焊盘 >4mil 而忽略过孔外铜环边沿距同网焊盘 <4mil 会反生新的 DFM pad2pad 红项，且原贴盘大过孔移走后原靠外环搭接焊盘的走线会脱焊报 Connection Error",
+      "countermeasure": "对可缩环（hole<=16mil 改 12/20mil）或仅差 1~3mil 的擦边孔，优先检验 4~10mil 小步沿原线滑移（jlc_dfm_check.py inspect 已内建第 3 级微移/缩环解救并强制外铜环距同网焊盘 >=4.5mil 防反生 pad2pad）；贴盘过孔移出后须确认焊盘轴向直出实铜连线接入新孔且裁除旧端裸线头，并严格按 3~4 颗分批执行 rebuildAllCopperRegions()→save()→drc_check.py 捕获任何 Fill Region 擦碰或脱焊；真正被异网焊盘/走线包死的物理夹死孔严禁私自改道异网，直接跳过并在报告列出坐标与树脂塞孔建议",
+      "evidence": "2026-12-29 EDA 4.1.140 2 层主板实测：共无改异网安全移出/缩环 22 颗高危贴片过孔（含 3 颗细脚打穿与 5 颗从局部夹死中微移缩环解救），期间 DRC 及时拦截 2 处 Fill Region 擦碰与 1 处贴盘大孔移走后焊盘断连、DFM 复检捕获 1 处外环 2.99mil pad2pad 狭缝并归正，最终 via2pad 红项由 52 条降至 12 条（仅余 1 颗合法 EPAD + 5 颗物理夹死孔）且原生 DRC 0 错误"
+    },
+    {
+      "id": "BR-08",
+      "area": "cli",
+      "symptom": "Windows 系统盘（C 盘）剩余空间耗尽（0 MB）时，嘉立创 EDA 客户端内置 eda.pcb_Drc.check(false, false, true) 不会抛异常，而是静默返回 undefined（同时本地临时写盘报 No space on disk）；此外重启 EDA 客户端后虽然工程自动加载，但目标 PCB 页签默认未激活（getCurrentDocumentInfo 返回空/非 PCB），直接跑 DRC 或脚本会中断",
+      "countermeasure": "遇到 pcb_Drc.check 无异常却返回 undefined 时严禁视为 0 错误（drc_check.py 已 Fail-Closed 拦截），应立即核查系统盘可用空间（至少保留 1~2 GB 供 EDA 缓存与 DFM 导出），并将大体积 DFM 导出目录（--out-dir）指向空闲数据盘；客户端重启或切窗后，脚本开头须核验当前文档 UUID，不符或为空时调用 openDocument(uuid)+waitForDocumentReady(tabId, 60000) 激活目标板并只读回读关键图元确认前序落盘状态后再继续",
+      "evidence": "2026-12-29 EDA 4.1.140 实测：系统盘剩余 0 MB 时 pcb_Drc.check 连续返回 undefined 且写盘失败；用户释放 4.94 GB 空间并重启客户端后，经 openDocument 激活目标 PCB 页签并只读核验前序修改完好落盘，随后原生 DRC 与 DFM 全量导出均一次恢复正常"
+    },
+    {
+      "id": "SC-25",
+      "area": "schematic",
+      "symptom": "在 EDA 4.1.140 中从零新建工程与自动生成原理图连线时存在三类陷阱：(1) dmt_Project.createProject() 不初始化任何文档，直接向 createSchematic(boardName) 传尚不存在的板名会返回空；(2) 密脚 IC（标准 10 格脚距）左右侧引脚接电源/地旗时，若统一外延 20 格后直接上/下弯 1 格放旗，会 100% 撞击上方/下方相邻 10 格异网引脚的短引出线引发 GLOBALNETSHORTED 隐性串网；(3) 对竖直引脚（up/down）仅画竖直短线并挂网络名，EDA 默认生成的导线标签旋转角为 90°",
+      "countermeasure": "(1) 建空工程后依次调用 openProject(uuid) → waitForReady() → 无参 eda.dmt_Board.createBoard() 一键创建已关联的 Schematic(自带 P1 页)+PCB 并回读确认；(2) 大批量删原理图导线可直接传 ID 数组调 eda.sch_PrimitiveWire.delete(idArray) 并回读 getAll().length===0 断言；(3) sch_builder.py route-connections 已升级全局栅格异网归属表 net_owner + 旗包络避障 + 离线异网重合点硬拦截（左右侧密脚电源/地旗优先水平直出末端挂旗不乱拐，竖直引脚标签自动折出水平段保 0° 朝向）",
+      "evidence": "2026-12-29 EDA 4.1.140 新建 USB Wi-Fi Dongle(RTL8188FTV) 实测：无参 createBoard() 一次建齐 Board1/Schematic1/P1/PCB1；升级 sch_builder.py 后离线精准拦截 5 处竖排电容异网冲突，调宽为横向排布后 29 器件/85 线组/56 电源地旗/26 标签一次达成零串网"
+    },
+    {
+      "id": "PC-25",
+      "area": "pcb",
+      "symptom": "设计带板载 PCB 倒 F 天线（MIFA，采用 PCB_PrimitiveFill 实心多边形铜皮 + PCB_PrimitiveRegion 显式禁铺区）的射频小板时，脚本层暴露两处边界问题：(1) prohibit_regions.poly 为嘉立创源数组 [x0, y0, 'L', x1, y1, ...]，若按偶/奇索引直接拆分会因字符串 'L' 导致后续 X/Y 错位 1 位，将右端局部天线禁铺区误膨胀成覆盖整板的巨型障碍封死 A* 寻路；(2) 接入同网实心 Fill（PCB 天线馈点与短路臂）的走线端点因未落在焊盘/过孔/动态铺铜内，会被 check-routing 误报为 PCB.ROUTE.DANGLING_STUB",
+      "countermeasure": "(1) 解析 EDA 多边形源数组（prohibit_regions / fills）必须先过滤非数字路径命令符（如 'L'）再按成对 (x, y) 提取坐标（pcb_router.py 已修复）；(2) snapshot-board 已在 fill_centers 中同步记录实心 Fill 的真实 bbox，check-routing 已新增 _is_inside_fill() 豁免落入同网同层实心 Fill 包络内的有效连接端点（不误杀 PCB 天线馈线，同时保持对真实悬空线头的严格拦截）",
+      "evidence": "2026-12-29 EDA 4.1.140 2.4GHz MIFA PCB 天线 Wi-Fi Dongle 实测：修复 prohibit_regions 'L' 错位后 A* 寻路立即由 0/4 恢复畅通；加入 Fill bbox 判定后，接进 MIFA 天线实心铜皮的 RF_ANT 馈线与短路臂不再误报悬空残线"
     }
   ]
 }

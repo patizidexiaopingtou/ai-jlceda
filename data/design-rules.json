@@ -22,7 +22,9 @@
       "connector_ref_prefixes": ["CN", "CON", "H", "J", "E"],
       "min_frame_dim_units": 60.0,
       "min_frame_gap_units": 20.0,
-      "min_parts_for_frame_warn": 12
+      "min_parts_for_frame_warn": 12,
+      "netflag_half_width_units": 10.0,
+      "netflag_height_units": 22.0
     },
     "review": {
       "require_operating_context_before_grading": true,
@@ -156,5 +158,59 @@
     "fsw_tol_ratio": 0.1,
     "rja_increase_block_ratio": 1.2,
     "iq_increase_block_ratio": 2.0
+  },
+  "solver": {
+    "sch": {
+      "grid_units": 10,
+      "stub_len_units": 20,
+      "max_direct_dist_units": 360,
+      "component_gap_units": 40,
+      "frame_padding_units": 50,
+      "title_headroom_units": 45,
+      "module_gap_units": 60,
+      "sheet_margin_units": 60,
+      "titlebar_height_units": 140,
+      "cluster_pad_units": 60,
+      "turn_penalty": 0.35,
+      "same_net_discount": 0.25,
+      "cross_wire_penalty": 2.5
+    },
+    "pcb_placer": {
+      "min_clearance_mm": 0.35,
+      "board_edge_margin_mm": 0.80,
+      "grid_mm": 0.25,
+      "overlap_tol_mil": 0.4,
+      "moved_tol_mm": 0.005,
+      "default_near_mm": 3.0,
+      "default_apart_mm": 15.0,
+      "force_alpha": 0.45,
+      "near_gain": 0.85,
+      "apart_gain": 1.1,
+      "net_gain": 0.25,
+      "zone_gain": 0.6
+    },
+    "pcb_router": {
+      "grid_mil": 10,
+      "default_width_mil": 8,
+      "clearance_mil": 6,
+      "via_dia_mil": 20,
+      "via_drill_mil": 12,
+      "via_to_smd_min_mil": 6,
+      "pth_to_track_min_mil": 9,
+      "edge_margin_mil": 16,
+      "fanout_width_mil": 6,
+      "fanout_gap_mil": 6,
+      "fanout_exit_mil": 16,
+      "fanout_diag_mil": 24,
+      "fanout_tail_mil": 20,
+      "fanout_diag_step_ratio": 0.65,
+      "min_seg_len_mil": 0.6,
+      "chamfer_mil": 8,
+      "diag_penalty": 1.12,
+      "turn_penalty": 0.35,
+      "bottom_layer_penalty": 1.65,
+      "via_cost": 18,
+      "layer_diff_h": 6
+    }
   }
 }

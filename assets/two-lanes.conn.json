@@ -1,0 +1,36 @@
+{
+  "connect": [
+    {
+      "net": "SRC_A",
+      "pins": [
+        "U1.3",
+        "R1.1"
+      ],
+      "force_direct": true
+    },
+    {
+      "net": "OUT_A",
+      "pins": [
+        "R1.2",
+        "J1.1"
+      ],
+      "force_direct": true
+    },
+    {
+      "net": "SRC_B",
+      "pins": [
+        "U1.4",
+        "R2.2"
+      ],
+      "force_direct": true
+    },
+    {
+      "net": "OUT_B",
+      "pins": [
+        "R2.1",
+        "J1.2"
+      ],
+      "force_direct": true
+    }
+  ]
+}

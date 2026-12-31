@@ -1,6 +1,6 @@
 # CLI 运行要点与 Source API 规范（唯一 EDA 通道）
 
-本 skill 连 EDA **只走嘉立创EDA专业版（`lceda-pro`）/ EasyEDA Pro（`easyeda-pro`）内置 CLI**，通道不可用时脚本报 `BLOCKED` 并停止，不自行改环境。**不使用任何网关 / Bridge / 外部桥接服务**，无需 Node.js、无需装扩展。
+EDA 仅用嘉立创专业版（lceda-pro）或 EasyEDA Pro（easyeda-pro）内置 CLI。不可用时报 BLOCKED，不改环境，不使用网关、Bridge、Node.js 或扩展。
 
 ## 目录
 
@@ -15,7 +15,7 @@
 
 ## 1. 调用方式与探测顺序
 
-本 skill 的连 EDA 脚本（`drc_check`、`export_gerber`、`export_bom_cpl`、`schematic_aesthetics_guard`、`pcb_routing_guard`、`pcb_teardrop`）统一通过 `scripts/cli_client.py` 调用内置 CLI：
+所有连 EDA 的脚本统一经 `scripts/cli_client.py` 调用内置 CLI。
 
 ```bash
 python $S/scripts/cli_client.py health                     # doctor 探活 + 选会话
@@ -48,6 +48,13 @@ python $S/scripts/cli_client.py save                       # 保存当前原理�
 - **严禁裸跑全量命名空间**：不带过滤参数的 `doc api`（700+ 条、~62KB）或 `doc format`（~67KB）会瞬间撑爆上下文；严禁直接把全量输出灌进对话。
 - `--search` 与 `--class-name` / `--method-name` 互斥，不要混用；已查到的精简结果在本轮复用，升级客户端后重查。
 - 若生成或修改了 `.esch2` / `.epcb2` / `.epan2` 整文件流，写盘后用 `format validate --file <path>` 校验，且**必须检查内层 `value.ok`**（外层 `ok:true` 仅代表校验命令跑完）。
+
+### 多板离线副本的回读
+
+- 复制本地工程后，项目 UUID 可能改变。核实 headless、离线路径、当前项目和目标文档 UUID。新会话刚返回时 openDocument 可能给出空页签，等待后再打开，不能把空串传给就绪检查。
+- 页签切换后即使文档 UUID 对，器件 API 仍可能短暂返回上一块 PCB。检查位号、唯一 ID、数量与当前板源文件，等待一致后再采集。pcb_Net.getNetlist() 可能返回多板数组，按器件身份选板。串行切换同一会话的文档。
+- 原理图尚未加载时 DRC 可能没有跨文档比较。先获取对应页和原理图网表，再回到 PCB 跑最终 DRC。遇到引脚网名相同但提示 Import Changes 时，按稳定的 Unique ID 逐件核对位号、封装、装配字段与 Channel ID。删件可能引起后续通道编号变化，不能按固定偏移量全局改号。
+- 原始记录的空载荷是删除记录。按类型和 ID 回放，统计有效对象。符号脚定位用实际针脚及至少一个已接通的已知器件核准旋转、镜像和原点，避免把页面坐标与 PCB 坐标当成同一种变换。
 
 ## 3. Source API 优先与等待栅栏
 
@@ -105,10 +112,10 @@ Source 写入返回仅代表变更进入持久化队列，**不代表已落盘�
   - **PC-18**：审查禁铺区须按第一性原理（电压/IPC-2221 间隙、PPTC 主散热路径、木桶耐压与天线形态）逐块独立裁决，不得盲从旧工程锁定块（低压 PPTC、孤立端接洞、外接 IPEX 屏蔽模组本体、一体成型电感与过高速线背靠背磁件均应正常铺地）；同批对外隔离变压器须全数对称设双层 `MULTI` `NO_POURS([7])` 中带禁铺并先清中带误打纯缝合孔；密线双层板采用“两轮跳板缝合地孔”+ 制造层逐孔双面落铜实测验真（0 单面废孔）。
   - **PC-19**：跨封装换件优先复用工程库同款（`lib_Device.search(..., projectId)`）按引脚偏移与 `mirror/rotation` 原位 `remove(withWires:false)+add`，回读引脚与三参 ERC 零悬空后再 `importChanges`；写 PCB 脚本前核验文档 UUID（不符则先 `openDocument(uuid)+waitForDocumentReady` 激活再二次校验）；重布新线前按点到线段真实距离分同层 SMD/多层 TH 焊盘离线验算，落线重铺后必跑 `drc_check` + `check-routing --only-nets`（防衔接点 45° 锐角）+ `verify-frozen` 闭环。
   - **SC-21 / SC-22 / SC-23**：多页大工程全原理图离线审计（悬空网络标识/标签、全板 BOM 核算）显式切至目标主原理图页并核验 `docInfo` 后调 `eda.sys_FileManager.getSchematicFile()` 一次性导出 `.epru` 包离线解析（防多板 `getAllSchematicPagesInfo()[0]` 串板与 `getProjectFile()` 超 8MB 失败）；批量换料走 `remove(withWires:false)+add` 后，按页 `openDocument` + `waitForAllDocsConsistent` + 画布 `sch_PrimitiveComponent.modify(newId, { uniqueId: oldUid })` 100% 还原原 `Unique ID` 保 PCB 映射不断，短补线走画布 `sch_PrimitiveWire.create` 自动吸附合网（`SCH_SourcePin.getGeometry` 参数须传 `primitiveId`）；批量打空脚 NC 标记不用画布 `setState_NoConnected`，须取画布真实 `pinId` 后调 `eda.sch_SourcePin.setNoConnect` 落盘。
-  - **PC-20**：已有 2 层板叠加器件标准化与 BOM 跨封装归一化时，先将拟变更封装新焊盘离线叠加 `board.json` 仿真防 2 层定制 BGA 新增 NC 球撞穿顶层既定走线；按「0 改焊盘批次 → 器件标准化单项 → 跨封装批次」三段独立同步 PCB，每段以 `save` + 严格 DRC=0 + `snapshot-board` 收口，局部冲突区回读实测焊盘外径与底层空带精算位姿并验非目标 0 移位。
-  - **SC-24**：同符号跨封装换料（如 `0402→0603`）不可依赖可能保留旧 `Footprint` 实例的 `replace`，画布亦无 `setState_Footprint`，须走 `SC-22` 的 `remove(withWires:false)+add` + 还原 `Unique ID` 并回读 `getState_Footprint().name` 验真；合法 `NC` 不装预留件须设 `Value="NC(DNP)"` + `addIntoBom=false`（禁填实装料号），导出 CPL 后配合 `bom_cpl_guard.py normalize --filter-cpl-by-bom` 同步清洗 DNP 裸焊盘行。
-  - **PC-21**：跨封装焊盘外扩或修擦边焊盘时，先对冲突区 ±150~200 mil 空间裁剪后做离线全障碍校验（覆盖同层 SMD/通孔焊盘、过孔外径+钻孔、顶/底层走线、同网钻孔防 `VIA_IN_SMD_PAD` 盘中孔及截短接驳竖段防残桩）；顶/底层共线老过孔优先沿原 45° 线滑移并统一标准孔径以 0 增孔保护邻近高速线；收尾核查目标焊盘中心线入盘深度，防边缘擦蹭。
-  - **BR-07**：读取 `getDocumentFile()`/`getProjectFile()` 返回的二进制 ZIP 严禁用 `file.text()`（会破坏压缩流），须走 `file.arrayBuffer()` 转 Base64 落盘并用 `zipfile.testzip()` 校验无损；大板将原理图 ERC、切板同步、重铺铜与详细 DRC 拆成多段短平快 `exec` 防 180s `REQUEST_TIMEOUT`，发生超时后严禁盲目重放写脚本、须先只读探针回读实时状态。
+  - **PC-20 / PC-21**：跨封装变更先将新焊盘离线叠加 `board.json` 仿真防 2 层定制 BGA 新增 NC 球撞线，按“0 改焊盘→标准化→跨封装”三段同步并 DRC=0 收口；冲突区 ±150~200 mil 裁剪后离线全障碍校验（含防 `VIA_IN_SMD_PAD` 与截短残桩），共线老过孔优先沿原 45° 线滑移。
+  - **SC-24 / BR-07**：同符号跨封装换料走 `remove(withWires:false)+add` 还原 `Unique ID` 并回读封装验真；合法 NC 置 `Value="NC(DNP)"`+`addIntoBom=false` 并用 `--filter-cpl-by-bom` 清洗 CPL；ZIP 导出严禁 `file.text()`（走 `arrayBuffer()`+Base64+`testzip()`），大板拆段短平快 `exec`，超时先只读探针回读再续跑。
+  - **PC-22..24 / BR-08**：改焊盘阻焊扩展必须传嵌套 `{ solderMaskAndPasteMaskExpansion: { topSolderMask, bottomSolderMask } }` 且勿回传 `-3937` 锡膏哨兵值并回读验真（`pcb_PrimitiveLine` 坐标精确 getter 为 `getState_StartX/StartY/EndX/EndY`）；提宽 `4mil` 线回调 DRC 按 `(net, layer, drc.x*10, drc.y*10)` 匹配实时线段；移孔须保外铜环距同网焊盘 `≥4.5mil`（防 `pad2pad`）并重铺 DRC 查静态 `Fill Region`（`getState_ComplexPolygon().getSource()`）/脱焊；系统盘满（0 MB）会致 `pcb_Drc.check` 返回 `undefined`，重启客户端后先 `openDocument`+`waitForDocumentReady` 激活目标板。
+  - **SC-25 / PC-25（4.1.140 实测）**：`dmt_Project.createProject()` 不初始化任何文档，须先 `openProject(uuid)` + `waitForReady()` 再**无参调用 `eda.dmt_Board.createBoard()`** 一键生成关联原理图（自带 P1 页）与 PCB（勿向 `createSchematic(boardName)` 传入不存在的 Board 名）；大批量删原理图导线可直接传 ID 数组调 `eda.sch_PrimitiveWire.delete(idArray)` 并回读 `getAll().length===0` 断言；`sch_builder.py route-connections` 已内置全局栅格异网归属表（防密脚左右电源/地旗弯折撞击相邻 10 格异网引脚）与竖直标签自动水平折出（保 `0°` 朝向）；`pcb_router.py` 已修复多边形源数组含 `'L'` 命令符致禁铺区错位封板 Bug，`pcb_routing_guard.py` 已采实心 `Fill` bbox 并在 `DANGLING_STUB` 中豁免接进同网实心 `Fill`（如 PCB 天线铜皮）的有效端点。
 
 ## 6. 强制拦截红线
 

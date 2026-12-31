@@ -1,0 +1,155 @@
+{
+  "feedback": {
+    "parts": {
+      "top": "R",
+      "bottom": "R"
+    },
+    "ports": {
+      "out": [
+        "top:0",
+        "sense"
+      ],
+      "fb": [
+        "top:1",
+        "bottom:0",
+        "fb"
+      ],
+      "return": [
+        "bottom:1",
+        "agnd"
+      ]
+    },
+    "same": [
+      [
+        "sense",
+        "fb",
+        "agnd"
+      ]
+    ],
+    "review": "带独立取样脚的可调反馈。另核参考精度、偏置、补偿、稳定性和输出上限。",
+    "failure": "断开上臂会使反馈失真，核对独立过压关断。"
+  },
+  "divider": {
+    "parts": {
+      "top": "R",
+      "bottom": "R"
+    },
+    "ports": {
+      "input": [
+        "top:0",
+        "source"
+      ],
+      "sample": [
+        "top:1",
+        "bottom:0",
+        "adc"
+      ],
+      "return": [
+        "bottom:1",
+        "ground"
+      ]
+    },
+    "same": [],
+    "review": "仅估算不计负载的直流分压。另查 ADC 采样时间、内阻、注入电流与功耗。",
+    "failure": "下臂开路后采样点可能被输入拉高，复核钳位与绝对最大值。"
+  },
+  "i2c_pullup": {
+    "parts": {
+      "pull": "R"
+    },
+    "ports": {
+      "rail": [
+        "pull:0",
+        "supply"
+      ],
+      "bus": [
+        "pull:1",
+        "host",
+        "target"
+      ]
+    },
+    "same": [],
+    "review": "每条开漏线单独建模。合计并联上拉、泄漏、线缆电容和最弱器件能力。",
+    "failure": "检查某域单独掉电时是否仍被上拉，核实断电漏电和卡低恢复。"
+  },
+  "rc_filter": {
+    "parts": {
+      "series": "R",
+      "shunt": "C"
+    },
+    "ports": {
+      "input": [
+        "source",
+        "series:0"
+      ],
+      "filtered": [
+        "series:1",
+        "shunt:0",
+        "load"
+      ],
+      "return": [
+        "shunt:1",
+        "ground"
+      ]
+    },
+    "same": [],
+    "review": "单级低通，按理想源和高阻负载计算。另查源阻抗、负载和电容偏压。",
+    "failure": "电容短路时复核驱动端短路电流和串阻功耗。"
+  },
+  "bypass": {
+    "parts": {
+      "cap": "C"
+    },
+    "ports": {
+      "rail": [
+        "cap:0",
+        "vdd"
+      ],
+      "return": [
+        "cap:1",
+        "vss"
+      ]
+    },
+    "same": [
+      [
+        "vdd",
+        "vss"
+      ]
+    ],
+    "review": "按每组供电脚建模，检查有效容量下限。布局复核还需要实际供电与返回路径。",
+    "failure": "开路时复核相邻去耦和瞬态跌落。"
+  },
+  "series_io": {
+    "parts": {
+      "series": "R"
+    },
+    "ports": {
+      "drive": [
+        "driver",
+        "series:0"
+      ],
+      "receive": [
+        "series:1",
+        "receiver"
+      ],
+      "source_rail": [
+        "source_vdd"
+      ],
+      "sink_rail": [
+        "sink_vdd"
+      ]
+    },
+    "same": [
+      [
+        "driver",
+        "source_vdd"
+      ],
+      [
+        "receiver",
+        "sink_vdd"
+      ]
+    ],
+    "review": "两域单向信号，检查源域带电而接收端掉电。按实际钳位或断电容限选模型。",
+    "failure": "查电源倒灌、输入绝对最大值、共用轨累积注入、复位默认电平和高阻状态。"
+  }
+}

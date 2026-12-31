@@ -1,0 +1,13 @@
+{
+  "U1": {
+    "mpn": "TPS62160",
+    "package": "DGK",
+    "datasheet_rev": "SLVSAM2E",
+    "locator": "https://www.ti.com/lit/ds/symlink/tps62160.pdf (中文归纳和规范化脚表，非原页文本)",
+    "pages": {
+      "4": "PGND 1 — 功率地\nVIN 2 I 输入电源\nEN 3 I 使能\nAGND 4 — 模拟地\nFB 5 I 反馈\nVOS 6 I 输出检测\nSW 7 O 开关节点\nPG 8 O 电源正常指示",
+      "16": "多数应用建议选用 10 µF 输入电容，并核实实际偏压下的有效容值。",
+      "26": "建议输入电容尽量靠近 VIN 与 PGND，两侧走线短且宽。"
+    }
+  }
+}

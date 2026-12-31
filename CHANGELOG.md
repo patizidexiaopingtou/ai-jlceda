@@ -2,6 +2,150 @@
 
 格式参考 Keep a Changelog；版本号遵循语义化版本。0.x 表示功能完整但尚未经过足够多真实工程与触发实测。
 
+## [0.86] — 2026-12-31
+
+- 0.82 至 0.86 以一套测试版发布。新增虚拟整板布局、端头向外直出、器件本体禁穿、两层多点网冲突重排及独立几何审计。
+- 保留固定接口，优先比较关键网，输出双面 SVG 和功能脚标签连接图。未通过的方案不输出合格文件名。
+- 真实板按芯片功能脚、手册定位和外围拓扑生成复核草案，缺项目预算和独立意图不自动确认。
+
+## [0.81] — 2026-12-30
+
+- 0.75 至 0.81 的七项工作合并为一次测试版。新增四题独立执行及核分、检查点恢复、缺证和无解回归。
+- 按目标生成步骤，按脚本、规则、输入、前序报告复用结果。运行只写任务包内的复核目录。
+- 在普通网移动窗口中按截面需求追加试排顺序，淘汰不合规解，按 45 分可测指标比较，另列 55 分未核项。用端点图复查选中几何。
+- 铜面分支可选 Shapely 2，按两层实际正片、钻孔和锚点重建铜组，检查对层缺口及混网。
+- 按问题检索九条带证据级别的案例。增加局部引脚对齐、几何触点复验和 SVG 对照图。未授权任何自动写板。
+
+## [0.74] — 2026-12-30
+
+- 新增反馈、分压、I²C 上拉、RC、去耦、跨域串阻六类模块。按真实脚序展开独立网表，核容差、上下电和异常工况。
+- 分别检查原理图、PCB 和独立意图，区分缺脚、空脚、错料和共同错误。原始同步快照按画布唯一匹配。
+- 三端网增加方向和障碍约束下的直接 T 形，合并前去掉重复边。模块局部接线按实际线段反查全部触点。
+
+## [0.73] — 2026-12-30
+
+- 提取原厂文本的页行、引脚表、数值和指导语气，区分候选、独立设计意图与项目预算。可选 PDF 入口使用 pypdf。
+- 按功能脚发现同步降压、去耦和晶振外围件，复核网络、双臂路径、静区和同版参考铜。缺少实际路径时保留待核项。
+- 板级规划可按专项材料重算保护网和禁走区。新增合成练习、原厂资料归纳示例和负向测试。
+
+## [0.72] — 2026-12-30
+
+- 盘点整板网络，按两脚串件识别普通网络链，隔离已有铜、未知和专项网。跨串件继续追踪专项信号。
+- 在移动窗口内生成候选，按余量试线。只撤回本轮冲突候选，保留无关线和孔，合并后重新核验。全部失败则不输出候选。
+- 修正多器件跨面校验误用最后一个器件层号的问题。增加两套离线规划实操和回归测试。
+
+## [0.71] — 2026-12-30
+
+- 多器件分组、公共轴正交旋转、姿态组合试走和指定截面剩余空间检查。单件输入和回放沿用原格式。
+- 增加同版本对层参考铜多边形复核，量测直线中心线覆盖率、累计缺口及坐标。需要上游提供已核实的连通铜区。
+- 补充多器件与独立铜复核合成练习及回归用例。所有新操作仅离线执行。
+
+## [0.70] — 2026-12-30
+
+- 两层板单件离线试放，联动旋转端头，先核障碍再逐网试排，保留超预算和碰撞原因。任何候选都不写板。
+- 补充保护网提示、供电返回引脚配对、干扰源与敏感线投影筛查。无铜回流结论。
+- 淘汰项自动留在项目本地回放，新增可复现实操题、原理图双通道样板和三条匿名经验。主回归增加 29 项。
+
+## [0.69] — 2026-12-30
+
+- 为已有输入的离线接线、普通网试排和报告诊断增加简短执行步骤。
+- 输出候选对首个有效方案的逐网有符号差量，显示告警类型、相同几何和未测项，保留完整原始证据。
+
+## [0.68] — 2026-12-30
+
+- 修正修复助手漏读整板 reports 和多页 issues 的问题，增加汇总校验、首项处理、复验提示、未检查项和覆盖缺口。
+- 新增本地合成实操，可换题、重算并分别核对原理图、布线取舍、问题定位与漏检。
+
+## [0.67] — 2026-12-30
+
+- 增加普通贴片端头出线、器件本体与分层禁走区检查，接入寻路、扇出、试排和回读守卫。普通外框与已核实的禁区分开处理。
+- 补充晶振、功率电感、采样、天线、隔离及高速通道的布局约束和返工示例。
+
+## [0.66] — 2026-12-30
+
+- 增加从电路意图、样板排版、回流与瓶颈到候选比较和返工的实操步骤。
+- 原理图支持写前对照本批独立网表、避开已知旧线与引脚，阻断无路可走的标签及无效预期。
+- PCB 增加离线双端网试排和逐网比较，修正缺端点假通过、出线折返与粗栅格异网穿越。结果仍需原生回读、实铜与电气复核。
+
+## [0.65] — 2026-12-30
+
+- 增加分工、工程状态、增量检查计划、DFM 自动派工与回执校验、经验检索六个模块，保留原有 make/work 分步方式。
+- 两端保留各自既有 EDA 和 DFM 适配。增量计划仅供迭代，最终交付全检。
+
+## [0.64.1] — 2026-12-30
+
+- 增加 dfm_handoff.py，自动生成最小任务单并核验输入与输出。
+- 明确指定副模型独占 DFM 执行、重试与汇总，主模型负责复杂设计和验收。修正默认降级与用户分工冲突。
+- 补充封装开窗重开复验、多板网表绑定、Gerber 光圈归一和原始报告追溯。
+
+## [0.63] — 2026-12-29
+
+- 主副协同增加版本交接、过期证据作废和独立复核要求，区分在线画布、持久化工程与已投产版本。
+- 新增只读 readback_guard.py，比对单文档三份快照。增加删除残留、焦点变化、乱码、未知提交结果和孤立地网的处置说明与离线回归。
+
+## [0.62] — 2026-12-29
+
+- **主入口 `SKILL.md` 瘦身、原子路由细化与主副模型强弱协同机制（`SKILL.md` + `references/model-collaboration.md` + `references/commands-cheatsheet.md` + `references/jlc-dfm.md` + `scripts/sch_builder.py` + `data/design-rules.json` + `README.md` + `plugin.json`）**：
+  - 主 `SKILL.md` 渐进式披露重构与多模型冷启动复测精修：将原 9 行宽扇出入口表（单行最多挂 7 篇文档）拆细为 16 行原子任务映射（单步聚焦先读 1–2 篇、跨域按依赖链渐进补齐，全部 29 篇 reference 一层可达，并明确 `universal-workflow.md` 覆盖 `L0/L1/L2` 与 `Phase 0–6`）；将 40+ 条全量 CLI 命令与 `assets/*.template.json` 索引下沉至 `references/commands-cheatsheet.md`，主文件保留高频离线计算冒烟入口（兼容 `AU13`）与跨阶段全局红线；
+  - 统一“任何情况下永不自动下单、永不对外上传设计数据”的绝对口径（消除原主文件“未经授权不下单”与 `capabilities.md` 的语义冲突），拒绝越界请求时附带合规替代路径；
+  - 防能力封顶松绑：将“禁止手算坐标”精准收窄为禁止未经回读或求解的凭空手猜，明确授权主模型在超出内置脚本边界时（异形铜皮、等长绕线、复杂寄生参数建模等）基于真实快照自主编写离线 Python 几何/物理求解脚本并经守卫核验落盘；`repair_advisor.py` 改为批量/跨层报错优先用，非敏感区铺铜与敏感区克制挖空表述去绝对化；`jlc-dfm.md` 允许盘中孔局部夹死需微调相邻网时发起一次定向授权；
+  - 新增 `references/model-collaboration.md` 与 `SKILL.md`「执行模式（单模型 / 主副协同）」小节：L0 静默单模型，L1/L2 在需确认工艺/范围时合并轻问、无需反问时自主静默调度，解耦“同模型上下文隔离子代理”与“异构轻量模型”降级逻辑，固化全流程强弱分工矩阵与 4 条硬护栏；
+  - 修正 `commands-cheatsheet.md` 中 `sch_net_groups.py` 入参（改传 `sch_snapshot.py` 原理图网表而非 PCB `board.json`），补全 `sch_snapshot.py`/`spec_check.py`/`--overwrite`/`python -B`/PowerShell `$S` 写法、`--manifest` 输出方向与 `dfm-result/dfm.zip` 路径；
+  - 修复 `scripts/sch_builder.py` `_flag_box_ok` 裸浮点字面量（收归 `data/design-rules.json` `netflag_half_width_units`/`netflag_height_units`），`B07` 与全量回归测试达成 100% 通过，并同步 `plugin.json` 与 `README.md` 版本声明至 `0.62`。
+
+## [0.61] — 2026-12-29
+
+- **嘉立创 DFM 高危红项清零实战沉淀（`scripts/jlc_dfm_check.py` + `data/known-pitfalls.json` + `references/jlc-dfm.md` + `references/cli-runtime.md`）**：
+  - 升级 `jlc_dfm_check.py`：
+    1. `_layer_name_to_num` 补充顶/底层阻焊与丝印层映射（`.gts`/`.gbs`/`.gto`/`.gbo` 及 `topsolder`/`bottomsolder`/`topsilk`/`bottomsilk` → 1/2），解决 `bridge`/`coverage` 展开时 `layer_num=None` 无法同层反查焊盘与走线的问题；
+    2. 新增 `_diagnose_solder_bridge`（自动定位两侧最近同层焊盘，区分 `DIFF_NET_BRIDGE_HIGH_RISK` 异网 `<3.5mil` 连锡高危、`FINE_PITCH_SOLDER_BRIDGE` 密脚封装与 `INTER_PAD_SOLDER_BRIDGE`，并内置 `-3937` 锡膏哨兵值避坑提示）与 `_diagnose_solder_coverage`（自动分型 `SAME_NET_COVERAGE_FP` 同网出线误报与 `DIFF_NET_EXPOSED_TRACK` 异网真露线高危）；
+    3. `hole_on_pad`/`via2pad` 移孔顾问新增第 3 阶段微移/缩环解救（`stage=3`：`4mil` 起小步滑移 + 缩环至 `12/20mil`，强制外铜环距同网焊盘 `≥4.5mil` 防反生 `pad2pad` 红项，同时保证 `via2pad ≥8.5mil`）；
+  - 新增 4 条实测踩坑记录至 `data/known-pitfalls.json` 并同步进 `references/jlc-dfm.md` 与 `references/cli-runtime.md`：`PC-22`（阻焊扩展 `-3937` 哨兵值静默失效与多轮截断复检）、`PC-23`（`4.0mil` 线宽双门限提宽与 DRC `×10` 坐标回调）、`PC-24`（移孔 `Fill Region` 擦碰 / `pad2pad` 反生 / 贴盘脱焊防线）及 `BR-08`（系统盘满载致 `pcb_Drc.check` 静默返回 `undefined` 与重启页签激活自愈）；
+  - 新增回归用例 `V66J` 覆盖阻焊层号映射、`bridge`/`coverage` 自动诊断及 `stage=3` 微移缩环解救。
+
+## [0.60] — 2026-12-29
+
+- **嘉立创 DFM 实战闭环与弱模型精准诊断升级（`scripts/jlc_dfm_check.py` + `scripts/repair_advisor.py` + `references/jlc-dfm.md` + `references/pcb-rules.md`）**：
+  - 新增 `jlc_dfm_check.py inspect` 全量明细展开与自动诊断子命令（支持 `--category`、`--severity`、`--board-json`、无效类别提示），经真实大板 12 批弱模型（`deepseek-v4.1-flash`）实测迭代沉淀五大诊断引擎：
+    1. `line_stub` 自动分型：`OVERHANG_STUB_TRIM`（精确旋转矩形距离 `_seg_rot_rect_dist` 识别中段穿越焊盘、斜线边沿擦角虚搭焊盘 `pad_corner_graze`、过孔及中段搭接同网支线端点，严禁弱模型误删断网；`_count_endpoint_connections` 同步改用旋转矩形避免短边探出残桩漏判）、`TRUE_DEAD_END_STUB`、`ISOLATED_STUB`、`CONNECTED_OR_PAD_EXIT` 与 `RF_OR_TEST_SUSPECT`；
+    2. `line2line_same` 覆铜 8mil(`r8`) 描边假阳性自动识别（`POUR_OUTLINE_FP`），全样本为误报时 `parse` 自动降级为 `FILTERED_FP`；
+    3. 2/4 层常规板 `hole_on_pad` / `via2pad` 自动分型（`EPAD_THERMAL_VIA` ≥ 80×60mil 或 ≥ 50×50mil 且位于器件中心被 ≥ 8 颗小引脚围绕的小封装 QFN 散热盘合法豁免、`FINE_PITCH_PAD_PIERCED` 细脚打穿极高危、`NORMAL_SMD_VIA_IN_PAD` 普通小贴片立碑/虚焊高危）与两阶段纯标准库避障移孔顾问（一阶段 45mil 原外径、二阶段 85mil 远距/对 `hole<=12mil` 试 `20mil` 缩环；精确旋转矩形距离 `_pt_rot_rect_dist` + **同层拓扑无跨异网线墙** `_seg_seg_dist` 校验，直接给出 `【就近可移】`/`【远距可移】`/`【远距/缩环可移】` 推荐坐标或 `【局部夹死】`）；
+    4. `pth2line` / `npth2line` 锁定孔关联与径向外推方向诊断（区分 `HOLE_TO_LINE_PUSH_CLEAR` 与 `HOLE_TO_LINE_PUSH_WITH_NEIGHBOR` 并点名外推侧近邻障碍）；
+    5. `pad2pad` 同网焊盘↔过孔狭缝识别（`SAME_NET_PAD_TO_VIA_SLIVER`）与 `min_move_mil=4` 小步外挪避障推荐。
+  - 加固 Windows 桌面端自动化鲁棒性：内置 Win32 `EnsureEnglishIme`（`WM_IME_CONTROL(IMC_SETOPENSTATUS=0)` + `WM_INPUTLANGCHANGEREQUEST(00000409)` 强制关闭中文 IME 切英文半角）、UIA 优先直接点击 `文件(F)` 菜单项 + 焦点重置重试、以及空壳 `dfm.zip` Fail-Closed 拦截与导入就绪自愈重试；
+  - 沉淀合法工程豁免清单（`--waivers`）与弱模型防过度分析/防跨线死磕守则，补全 `V66A`–`V66I` 单元测试（全量 460 项）。
+- **原理图确定性排版、真实引脚连线与 Golden Netlist 对账引擎（`scripts/sch_builder.py`）**：
+  - 新增零依赖脚本 `sch_builder.py`，提供 `read-pins`（一次回读真实 BBox 与引脚端点坐标/朝外方向）、`plan-layout`（按模块声明意图确定性零重叠装箱并生成分色虚线框）、`route-connections`（按 Pin ID 沿引脚外延自动正交避障连线、长距自动转 0° 标签、规范挂载朝上电源旗与朝下 `Ground` 地旗）、`verify-netlist`（预期网表 vs 实际网表集合门禁，精准拦截断线悬空、漏连分裂、串网短接与多余支路）及 `move-cluster`（整簇同步平移防拉断线）。
+- **PCB 确定性约束布局、密脚扇出与八方向避障寻路引擎（`scripts/pcb_placer.py` + `scripts/pcb_router.py`）**：
+  - 新增 `pcb_placer.py`，基于 `snapshot-board` 的 `board.json` 与 `placement-rules.json`，在锁定机械孔、固定件与板框的前提下通过 Best-of-N 候选求解零重叠、满足 `near`/`apart` 距离约束并优化鼠线 HPWL 的布局方案；
+  - 新增 `pcb_router.py`，支持密脚同步成束阶梯扇出（`fanout`，外侧拐点延后 $e = p(\sqrt{2}-1)$）与双层/多层八方向（0°/45°/90°）障碍物 A* 寻路（`route`，搜索空间原生禁止锐角与 90° L 形直角、双层板底层保护地平面、支持 `--ripup` 最小冲突重排，严格遵守 PC-09/PC-10/BR-03 手工图元先孔后线分批写回）。
+- **轻量模型报错翻译顾问与确定性闭环工作流（`scripts/repair_advisor.py` + `references/deterministic-assist.md` + `SKILL.md`）**：
+  - 新增 `repair_advisor.py`，自动汇总 `verify-netlist`、原生 DRC、`pcb_routing_guard` 与 `schematic_aesthetics_guard` 报告并输出带 Option A/B 命令的结构化修复菜单；
+  - 新增 `references/deterministic-assist.md` 固化逻辑与几何解耦的 5 步原理图/PCB 闭环 SOP，并补充 V64/V65 系列单元测试回归。
+
+## [0.59] — 2026-12-28
+
+- **嘉立创 DFM 客户端一键自动化与智能降噪解析（`scripts/jlc_dfm_check.py`）**：
+  - 新增零依赖脚本 `jlc_dfm_check.py`，支持 `run --from-eda` / `run --gerber` 一键完成 Windows 嘉立创 DFM 客户端导入 Gerber、执行 PCB 全量分析、`Alt+F → E → D` 导出 `dfm.zip` 并解析 `dfm.json`；支持 `parse` 跨平台离线解析；
+  - 内置官方高频误报降噪：结合 `Drill_PTH_Through_Via.DRL` 自动过滤过孔误判为插件孔的 `pth_ar` 假红项，区分高危制造红项与待核误报项（`tht2smd` / `coverage`），并支持 `--board-json` 将 DFM 坐标反查至最近 EDA 器件位号与网络。
+- **官方 DFM 知识库入库与复检去冲突（`references/jlc-dfm*.md` + `scripts/pcb_routing_guard.py` + `SKILL.md` + `README.md`）**：
+  - 新增 `references/jlc-dfm.md`（操作与一键指南）、`references/jlc-dfm-pcb-rules.md`（PCB 四大模块全量检测项与官方误报边界）、`references/jlc-dfm-smt-rules.md`（SMT 18 项检测细则与 BOM 匹配流程）并更新知识库导航名录；
+  - 为 `pcb_routing_guard.py audit-all` 新增 `--with-jlc-dfm` 开关，跳过与嘉立创 DFM 冲突的离线丝印几何检查；明确有 DFM 客户端时制造几何项以 DFM 为唯一权威，`gerber_guard.py` 仅用 `--structure-only` 做包完整性快检。
+- **DFM 规则左移至 PCB 设计阶段（`references/pcb-rules.md` + `references/pcb-placement.md` + `references/routing-priorities.md`）**：
+  - 将 DFM 核心门槛（线宽 ≥ 5 mil、铜距/焊盘距 ≥ 6 mil、PTH 插件孔到线 ≥ 9 mil、VIA 到焊盘 ≥ 6 mil、V-CUT 边 ≥ 0.4 mm、禁短槽槽长 ≥ 2×槽宽、清无连接废孔 `via_stub` 与裸线头 `line_stub`）反向固化进布局、布线与规则文档。
+
+## [0.58] — 2026-12-28
+
+- 提炼继电器多页接线、镜像与旋转定位、通道映射、极性和触点检查。明确原生 ERC、脚本自验和导入回读各自的证据范围。
+- 新增 sch_net_groups.py，按独立声明检查同网、异网、指定网络和额外分支。扩展 sch_wire_guard.py 的零长度、端点分量和未拆段 T 结复核，补充六个回归用例。
+
+## [0.57] — 2026-12-28
+
+- 新增单页导线结构检查和四个回归用例。检查删除记录、缺组、空组、端点相接却分组及重复网络属性。
+
+- 增加内置模块改用外接 USB 的支路清理、共享供电和生产文件核查。
+- 补充多板离线会话、删除记录、切板回读、原理图加载后复查与通道编号差异的排查方法。
+
 ## [0.56] — 2026-12-27
 
 - 双层差分增加离线单链筛查，拒绝支路、交叠、断段、孤环及无对应端点的过孔。

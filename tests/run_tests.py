@@ -1558,8 +1558,8 @@ def test_pcb_routing_guard():
         # 6) 机械孔白名单快照 + 无变化对账 → PASS(0)
         raw_holes = {
             "holes": [
-                {"id": "M3_L", "kind": "via", "net": "", "x": 688.976, "y": -590.561, "hole_dia_mm": 3.2, "locked": True},
-                {"id": "M3_R", "kind": "via", "net": "", "x": 1476.378, "y": -590.561, "hole_dia_mm": 3.2, "locked": True},
+                {"id": "M3_L", "kind": "via", "net": "", "x": 688.976, "y": -590.571, "hole_dia_mm": 3.2, "locked": True},
+                {"id": "M3_R", "kind": "via", "net": "", "x": 1476.378, "y": -590.571, "hole_dia_mm": 3.2, "locked": True},
                 {"id": "v_gnd", "kind": "via", "net": "GND", "x": 100.0, "y": 100.0, "hole_dia_mm": 0.3, "locked": False},
             ]
         }
@@ -3833,6 +3833,12 @@ def test_v045_schematic_ergonomics():
         "netlabels": [{"id": "nl_ok", "val": "N1", "x": 150, "y": 100}],
     }
     rep_good_nl = sag.audit_aesthetics(good_nl, cfg)
+    import repair_advisor as advice68
+    pages68 = [rep_good_nl, rep_bad_nl]
+    sch68 = advice68.build_repair_plan(sch_aesthetics={
+        "overall":"BLOCK","pages":pages68,"total_blocks":sum(r["counts"]["blocks"] for r in pages68)})
+    record("HELP68A","从真实多页原理图报告定位第二页孤立标签", sch68["status"]=="BLOCK"
+           and any(a["target"].startswith(rep_bad_nl["page"]) for a in sch68["actions"]),str(sch68["focus"]))
     record("V45E", "空网络旗与空/悬空孤立网络标签均触发 EMPTY_OR_ORPHAN_NETLABEL BLOCK，正常在线标签 PASS",
            len(nl_blocks) == 3 and rep_bad_nl["overall"] == "BLOCK" and rep_good_nl["overall"] == "PASS",
            f"nl_blocks={len(nl_blocks)} bad={rep_bad_nl['overall']} good={rep_good_nl['overall']}")
@@ -3995,6 +4001,16 @@ def test_v046_senior_hw_sop_and_hard_guards():
     bad_board = copy.deepcopy(clean_board)
     bad_board["components"][1]["bbox"] = [420, 380, 520, 420]
     rep_all_bad = prg.audit_pcb_all(bad_board, baseline=base_holes, placement_rules=pl_rules, power_rules=pw_rules)
+    import repair_advisor as advice68
+    clean68 = advice68.build_repair_plan(pcb_audit=rep_all_ok)
+    bad68 = advice68.build_repair_plan(pcb_audit=rep_all_bad)
+    record("HELP68B","真实 audit-all 阻断和通过逐项传递",
+           clean68["status"]=="PASS" and bad68["status"]=="BLOCK"
+           and bad68["summary"]["block_count"]==rep_all_bad["block_count"],str(bad68["focus"]))
+    partial68 = advice68.build_repair_plan(pcb_audit=prg.audit_pcb_all(clean_board))
+    record("HELP68C","未做机械基线与电源检查应明确列出，不报为电路故障",
+           partial68["status"]=="PASS" and any("verify_holes" in gap for gap in partial68["unverified"])
+           and any("check_power_widths" in gap for gap in partial68["unverified"]),str(partial68["unverified"]))
     record("V46G", "audit_pcb_all 七维综合守卫全绿 PASS，任一维(器件重叠)失守即整机 BLOCK",
            rep_all_ok["overall"] == "PASS" and rep_all_ok["block_count"] == 0
            and all(g["status"] == "PASS" for g in rep_all_ok["gates"].values())
@@ -4301,7 +4317,7 @@ def test_v049_rev_highspeed_guard():
            and any(i["code"] == "PCB.FROZEN.HIGH_SPEED_MODIFIED" for i in r_hs["issues"]),
            f"codes={(c_ls, c_hs)} issues={r_hs['issues']}")
 
-    # V49C: known-pitfalls 收录 SC-19/PC-14/PC-15/PC-16，design-rules 含 high_speed_net_patterns 且 SKILL.md 为 0.47
+    # V49C: known-pitfalls 收录 SC-19/PC-14/PC-15/PC-16，design-rules 含 high_speed_net_patterns 且版本标识与当前技能一致
     kp = json.loads((ROOT / "data" / "known-pitfalls.json").read_text(encoding="utf-8"))
     by_id = {p["id"]: p for p in kp.get("pitfalls", [])}
     dr = json.loads((ROOT / "data" / "design-rules.json").read_text(encoding="utf-8"))
@@ -4312,10 +4328,15 @@ def test_v049_rev_highspeed_guard():
     record("V52A", "射频和电源复核入口覆盖版本、天线、保护、回流与并联端子",
            audit_ref in sk_txt and all(key in guide for key in ['旧版已验证', '天线', '保护', '回流', '并联端子']),
            audit_ref)
-    record("V49C", "v0.56 知识库(SC-19/PC-14..16)、高速特征规则库与 SKILL.md 0.56 一致",
+    import re as version_re
+    version_match = version_re.search(r'^  version: "([0-9.]+)"$', sk_txt, version_re.M)
+    latest = version_re.search(r"^## \[([0-9.]+)\]", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), version_re.M)
+    version = version_match.group(1) if version_match else ""
+    record("V49C", "知识库(SC-19/PC-14..16)、高速特征规则与版本声明一致",
            all(k in by_id and by_id[k].get("evidence") for k in need)
            and len(dr["pcb"]["routing"].get("high_speed_net_patterns") or []) >= 15
-           and 'version: "0.56"' in sk_txt,
+           and bool(latest and version and latest.group(1) == version)
+           and ("**" + version + " ") in (ROOT / "README.md").read_text(encoding="utf-8"),
            f"has={[k for k in need if k in by_id]}")
     cli_ref = (ROOT / "references" / "cli-runtime.md").read_text(encoding="utf-8")
     snap_js = prg.LIVE_BOARD_SNAPSHOT_JS
@@ -4663,6 +4684,1233 @@ def main():
            line56(25,5,20,0)]) and rejected(pc56.chain,[a56],hole56,"USB"),"island")
     record("V61E","空网、同网、缺网拦截",rejected(pc56.measure,"","P","P")
            and rejected(pc56.measure,"","","N") and rejected(pc56.chain,[a56],{},"N"),"net")
+    import sch_wire_guard as sw
+    def row57(t, i, v):
+        return json.dumps(dict(type=t,id=i))+"||"+(json.dumps(v) if v is not None else "")+"|\n"
+    head57=row57("DOCHEAD","d",dict(docType="SCH_PAGE",uuid="test"))
+    seg57=row57("LINE","l",dict(lineGroup="w",startX=0,startY=5,endX=0,endY=0))
+    w57=row57("WIRE","w",{})
+    del57=sw.check(head57+seg57+row57("LINE","l",None))
+    record("V62A","区分删除记录和有效导线",del57["active_lines"]==0 and
+           del57["review"]["only_deleted_lines"],str(del57))
+    record("V62B","拦截丢失的导线组和空组",sw.check(head57+seg57)["errors"]["missing_wire"]==["w"]
+           and sw.check(head57+w57)["errors"]["empty_wire"]==["w"],"wire")
+    joint57=sw.check(head57+w57+seg57+row57("WIRE","v",{})+
+                     row57("LINE","m",dict(lineGroup="v",startX=0,startY=0,endX=3,endY=0)))
+    record("V62C","同坐标不同组应核对网表",joint57["review"]["separate_groups_at_endpoint"]==
+           [dict(xy=[0,0],groups=["v","w"])],"joint")
+    record("V62D","拒绝多页拼接和无文档头输入",rejected(sw.check,head57+head57)
+           and rejected(sw.check,seg57),"page")
+    import sch_net_groups as ng58
+    def line58(x,y,a,b):
+        return row57("LINE","l2",dict(lineGroup="w",startX=x,startY=y,endX=a,endY=b))
+    def geo58(*coords):
+        return sw.check(head57+w57+seg57+line58(*coords))["review"]
+    tee58=geo58(0,2,8,2)
+    record("V63A","未拆段 T 结和分离线组只作复核",
+           tee58["interior_endpoints"]==[dict(line="l",xy=[0,2])]
+           and tee58["endpoint_components"]=={"w":2},str(tee58))
+    record("V63B","端点成组、零长与无节点交叉",
+           not geo58(0,5,10,5)["endpoint_components"]
+           and geo58(0,5,0,5)["zero_length"]==["l2"]
+           and not geo58(-1,3,1,3)["interior_endpoints"],"geometry")
+    groups58={"positive":{"pins":["K1.4","D1.1"],"net":"VCOIL"},
+              "drive":{"pins":["K1.1","D1.2","Q1.3"]},
+              "common":{"pins":["K1.5","J1.2"],"exact":True},
+              "off":{"pins":["K1.3","J1.1"]},"on":{"pins":["K1.2","J1.3"]},
+              "other":{"pins":["K2.5","J2.2"]}}
+    def raw58(changes=None):
+        pinmap={"K1.4":"VCOIL","D1.1":"VCOIL","K1.1":"OUT1","Q1.3":"OUT1",
+                "D1.2":"OUT1","K1.5":"A","J1.2":"A","K1.3":"B","J1.1":"B",
+                "K1.2":"C","J1.3":"C","K2.5":"D","J2.2":"D"}
+        pinmap.update(changes or {})
+        comps={}
+        for pin,net in pinmap.items():
+            ref,num=pin.split(".")
+            c=comps.setdefault(ref,dict(props=dict(Designator=ref),pinInfoMap={}))
+            c["pinInfoMap"][num]=dict(net=net)
+        return dict(components=comps)
+    def faults58(changes):
+        return {err["issue"] for err in ng58.check(raw58(changes),groups58)["errors"]}
+    good58=ng58.check(dict(schNetlist=json.dumps(raw58())),groups58)
+    record("V63C","读取跨页引脚和未命名触点网",good58==dict(groups=6,checked_pins=13,
+           errors=[]),str(good58))
+    record("V63D","反接二极管、引脚悬空与错接电源",all("connection" in faults58(d) for d
+           in [{"D1.1":"OUT1","D1.2":"VCOIL"},{"Q1.3":""},{"K1.4":"VIN","D1.1":"VIN"}]),"coil")
+    record("V63E","触点错序、跨路短接和额外分支",
+           "connection" in faults58({"J1.3":"B","J1.1":"C"})
+           and "shared_net" in faults58({"K2.5":"A","J2.2":"A"})
+           and "extra_pins" in faults58({"TP1.1":"A"}),"contacts")
+    dup58=raw58()
+    dup58["components"]["copy"]=dup58["components"]["K1"]
+    record("V63F","缺失或重复引脚、位号和规则拼写错误不可通过",
+           rejected(ng58.check,dup58,groups58) and rejected(ng58.check,raw58(),{})
+           and all(rejected(ng58.check,raw58(),dict(groups58,more=rule)) for rule in
+                   [dict(pins=["ZZ.1"]),dict(pins=["Q1.3"]),dict(pins=["Q1.3"],excat=True)])
+           and rejected(ng58.unique,[("a",1),("a",2)]),"inputs")
+
+    # ── v0.60 确定性原理图/PCB 布局布线求解、网表对账与修复顾问 ──
+    import sch_builder as sb60
+    import pcb_placer as pp60
+    import pcb_router as pr60
+    import repair_advisor as ra60
+    import pcb_routing_guard as prg60
+
+    sch_intent60 = {
+        "sheet_bbox": [0, 0, 2200, 1500],
+        "modules": [
+            {
+                "id": "PWR", "title": "1. 电源转换", "row": 0, "col": 0,
+                "anchor": {"ref": "U1", "width": 160, "height": 140},
+                "components": [
+                    {"ref": "C1", "side": "left", "width": 50, "height": 40},
+                    {"ref": "C2", "side": "right", "width": 50, "height": 40},
+                    {"ref": "R1", "side": "down", "width": 50, "height": 30},
+                ],
+            },
+            {
+                "id": "MCU", "title": "2. 主控单元", "row": 0, "col": 1,
+                "anchor": {"ref": "U2", "width": 180, "height": 200},
+                "components": [{"ref": "Y1", "side": "left", "width": 60, "height": 50}],
+            },
+        ],
+    }
+    sch_lp60 = sb60.plan_schematic_layout(sch_intent60)
+    record("V64A", "sch_builder 模块零重叠布局与图框装箱",
+           sch_lp60["status"] == "PASS"
+           and len(sch_lp60["placements"]) == 6
+           and not sch_lp60["checks"]["component_overlaps"]
+           and not sch_lp60["checks"]["frame_overlaps"]
+           and not sch_lp60["checks"]["out_of_sheet_modules"], str(sch_lp60["checks"]))
+
+    sch_snap60 = sb60.enrich_pins_snapshot({
+        "sheet_bbox": [0, 0, 1200, 900],
+        "components": [
+            {"id": "c1", "ref": "U1", "x": 200, "y": 400, "bbox": [160, 360, 240, 440],
+             "pins": [
+                 {"id": "p1", "number": "1", "name": "VCC", "x": 200, "y": 440},
+                 {"id": "p2", "number": "2", "name": "GND", "x": 200, "y": 360},
+                 {"id": "p3", "number": "3", "name": "OUT", "x": 240, "y": 400},
+                 {"id": "p4", "number": "4", "name": "FAR", "x": 240, "y": 420},
+             ]},
+            # 阻挡在 U1 与 R1 中间的障碍器件 B1
+            {"id": "c2", "ref": "B1", "x": 320, "y": 400, "bbox": [290, 370, 350, 430], "pins": []},
+            {"id": "c3", "ref": "R1", "x": 420, "y": 400, "bbox": [400, 380, 440, 420],
+             "pins": [{"id": "p5", "number": "1", "name": "A", "x": 400, "y": 400}]},
+            {"id": "c4", "ref": "J1", "x": 950, "y": 420, "bbox": [920, 390, 980, 450],
+             "pins": [{"id": "p6", "number": "1", "name": "SIG", "x": 920, "y": 420}]},
+        ],
+        "wires": [{"id": "w_in", "net": "SW", "line": [[240, 400, 260, 400]]},
+                  {"id": "w_out", "net": "FAR", "line": [[240, 420, 920, 420]]}],
+        "netflags": [{"id": "nf1", "net": "GND", "x": 200, "y": 340}],
+    })
+    sch_conn60 = {
+        "stub_len": 20, "max_direct_dist": 360,
+        "power": [{"pin": "U1.1", "net": "3V3"}],
+        "gnd": [{"pin": "U1.2", "net": "GND"}],
+        "connect": [
+            {"net": "SW", "pins": ["U1.3", "R1.1"]},
+            {"net": "LONG_SIG", "pins": ["U1.4", "J1.1"]},
+        ],
+    }
+    sch_rp60 = sb60.route_schematic_connections(sch_snap60, sch_conn60)
+    direct_sw = [w for w in sch_rp60["wires"] if w["kind"] == "direct_route" and w["logical_net"] == "SW"]
+    # 验证绕开 B1 内核且所有线段均严格正交、电源/地旗遵守 SC-07/SC-09
+    all_ortho60 = all(
+        (abs(s[0] - s[2]) < 1e-6 or abs(s[1] - s[3]) < 1e-6)
+        for w in sch_rp60["wires"] for s in w["segments"]
+    )
+    gnd_ok60 = any(nf["flagType"] == "Ground" and nf["rotation"] == 0 for nf in sch_rp60["netflags"])
+    sc07_ok60 = all(w["net"] == "" for w in sch_rp60["wires"] if w["kind"] in ("power_stub", "gnd_stub"))
+    auto_lbl60 = any(lb["net"] == "LONG_SIG" for lb in sch_rp60["labels"])
+    record("V64B", "sch_builder 真实引脚绕障正交直连、超距转标签与 SC-07/09 电源地旗",
+           sch_rp60["status"] == "PASS" and len(direct_sw) == 1 and all_ortho60 and gnd_ok60 and sc07_ok60 and auto_lbl60,
+           str(sch_rp60["summary"]))
+
+    exp_nl60 = {"3V3": ["U1.1", "C1.1"], "SPI_CLK": ["U1.5", "R2.1", "J1.3"], "GND": ["U1.2", "C1.2"]}
+    good_nl60 = {"nets": {"3V3": ["U1.1(VCC)", "C1.1(1)"], "SPI_CLK": ["U1.5(SCK)", "R2.1(1)", "J1.3(CLK)"], "GND": ["U1.2(GND)", "C1.2(2)"]}}
+    bad_nl60 = {"nets": {"3V3": ["U1.1", "C1.1", "U1.2", "C1.2"], "SPI_CLK": ["U1.5", "R2.1"], "FLOAT_1": ["J1.3"], "SPI_CLK_2": ["R9.1"]}}
+    rep_ok60 = sb60.verify_golden_netlist(exp_nl60, good_nl60)
+    rep_bad60 = sb60.verify_golden_netlist(exp_nl60, bad_nl60)
+    bad_codes60 = {f["code"] for f in rep_bad60["findings"]}
+    record("V64C", "sch_builder Golden Netlist 精准拦断线悬空与串网短接",
+           rep_ok60["status"] == "PASS" and rep_bad60["status"] == "BLOCK"
+           and "SCH.NET.DISCONNECTED_PIN" in bad_codes60
+           and "SCH.NET.SHORTED_NET" in bad_codes60, str(bad_codes60))
+
+    mc60 = sb60.plan_move_cluster(sch_snap60, ["U1"], dx=100, dy=-50)
+    record("V64D", "sch_builder 整簇同步平移器件/内部线/地旗并标出跨簇外部线",
+           mc60["status"] == "PASS" and mc60["components"][0]["to"] == [300.0, 350.0]
+           and len(mc60["wires"]) == 1 and len(mc60["netflags"]) == 1
+           and len(mc60["external_wires_to_reroute"]) == 1, str(mc60))
+
+    pcb_board60 = {
+        "board_bbox": [0.0, 0.0, 2000.0, 1400.0],
+        "holes": [{"id": "MH1", "kind": "hole", "net": "", "x": 150.0, "y": 150.0, "hole_dia_mil": 120.0, "outer_dia_mil": 120.0, "locked": True}],
+        "components": [
+            {"id": "c_u1", "ref": "U1", "layer": 1, "x": 600.0, "y": 700.0, "bbox": [480.0, 580.0, 720.0, 820.0]},
+            # 故意把 C1 与 U1 重叠，且把 L1 放得太靠近 U2
+            {"id": "c_c1", "ref": "C1", "layer": 1, "x": 610.0, "y": 710.0, "bbox": [580.0, 680.0, 640.0, 740.0]},
+            {"id": "c_l1", "ref": "L1", "layer": 1, "x": 900.0, "y": 700.0, "bbox": [820.0, 620.0, 980.0, 780.0]},
+            {"id": "c_u2", "ref": "U2", "layer": 1, "x": 950.0, "y": 700.0, "bbox": [890.0, 640.0, 1010.0, 760.0]},
+        ],
+        "pad_centers": [],
+        "tracks": [],
+        "via_centers": [],
+    }
+    pcb_intent60 = {
+        "fixed": ["U1"],
+        "rules": [
+            {"id": "DECAP", "type": "near", "ref_a": "C1", "ref_b": "U1", "max_mm": 4.0},
+            {"id": "ISO_MAG", "type": "apart", "ref_a": "U2", "ref_b": "L1", "min_mm": 12.0},
+        ],
+    }
+    pl_res60 = pp60.solve_pcb_placement(pcb_board60, intent=pcb_intent60, candidates=6, seed=7)
+    record("V65A", "pcb_placer Best-of-N 消除重叠、避开机械孔并满足 near/apart 约束",
+           pl_res60["status"] == "PASS" and pl_res60["best_metrics"]["hard_violations"] == 0
+           and any(p["ref"] == "U1" and p["moved_mm"] == 0.0 for p in pl_res60["placements"]),
+           str(pl_res60["best_metrics"]))
+
+    fo_pads60 = [{"net": f"D{i}", "x": 500.0, "y": 400.0 + i * 20.0} for i in range(4)]
+    fo_res60 = pr60.generate_bus_fanout(fo_pads60, side="right", width_mil=6.0, gap_mil=6.0)
+    # 联调 pcb_routing_guard 验证扇出结果 0 锐角/0 直角/0 非 45°
+    fo_guard_in = {
+        "unit": "pcb_mil", "complete_topology": False,
+        "tracks": fo_res60["tracks"], "polylines": [],
+        "pad_centers": [{"net": p["net"], "x": p["x"], "y": p["y"], "layer": 1, "is_th": False, "width_mil": 16.0, "height_mil": 10.0, "rotation": 0} for p in fo_pads60],
+        "via_centers": [], "arc_endpoints": [], "pours": [], "fill_centers": [],
+    }
+    fo_audit60 = prg60.check_routing_angles(fo_guard_in, prg60.load_routing_rules())
+    record("V65B", "pcb_router 密脚阶梯扇出直接通过 pcb_routing_guard 零硬阻断",
+           fo_res60["status"] == "PASS" and fo_audit60["overall"] == "PASS" and len(fo_audit60["violations"]) == 0,
+           str(fo_audit60.get("violations")))
+
+    rt_board60 = {
+        "board_bbox": [0.0, 0.0, 1000.0, 800.0],
+        "holes": [{"id": "MH_MID", "kind": "hole", "net": "", "x": 500.0, "y": 400.0, "hole_dia_mil": 80.0, "outer_dia_mil": 80.0, "locked": True}],
+        "pad_centers": [
+            {"net": "SIG_A", "x": 200.0, "y": 400.0, "layer": 1, "is_th": False, "width_mil": 30.0, "height_mil": 20.0, "rotation": 0},
+            {"net": "SIG_A", "x": 800.0, "y": 400.0, "layer": 1, "is_th": False, "width_mil": 30.0, "height_mil": 20.0, "rotation": 0},
+            {"net": "SIG_B", "x": 500.0, "y": 200.0, "layer": 1, "is_th": False, "width_mil": 30.0, "height_mil": 20.0, "rotation": 90},
+            {"net": "SIG_B", "x": 500.0, "y": 600.0, "layer": 1, "is_th": False, "width_mil": 30.0, "height_mil": 20.0, "rotation": 90},
+        ],
+        "tracks": [], "via_centers": [], "prohibit_regions": [],
+    }
+    rt_res60 = pr60.route_pcb_nets(rt_board60, ["SIG_A", "SIG_B"], layers=(1, 2), grid_mil=20.0, default_width_mil=8.0, clearance_mil=6.0)
+    rt_guard_in = {
+        "unit": "pcb_mil", "complete_topology": True,
+        "tracks": rt_res60["tracks"], "polylines": [],
+        "pad_centers": rt_board60["pad_centers"],
+        "via_centers": [{"net": v["net"], "x": v["x"], "y": v["y"], "hole_dia_mil": v["drill_mil"], "outer_dia_mil": v["dia_mil"]} for v in rt_res60["vias"]],
+        "arc_endpoints": [], "pours": [], "fill_centers": [],
+    }
+    rt_audit60 = prg60.check_routing_angles(rt_guard_in, prg60.load_routing_rules())
+    record("V65C", "pcb_router 双层八方向避障寻路零锐角/零直角/零残桩通过路由守卫",
+           rt_res60["status"] == "PASS" and rt_res60["summary"]["routed_nets"] == 2
+           and rt_audit60["overall"] in ("PASS", "PASS_WITH_WARN") and len(rt_audit60["violations"]) == 0,
+           f"status={rt_res60['status']} overall={rt_audit60['overall']} violations={rt_audit60.get('violations')}")
+
+    # V65D: 窄廊完全被固定障碍封死时给出明确 BLOCKED 与建议
+    blk_board60 = {
+        "board_bbox": [0.0, 0.0, 400.0, 200.0],
+        "holes": [],
+        "pad_centers": [
+            {"net": "N1", "x": 80.0, "y": 100.0, "layer": 1, "is_th": False, "width_mil": 20.0, "height_mil": 20.0, "rotation": 0},
+            {"net": "N1", "x": 320.0, "y": 100.0, "layer": 1, "is_th": False, "width_mil": 20.0, "height_mil": 20.0, "rotation": 0},
+        ],
+        "tracks": [], "via_centers": [],
+        "prohibit_regions": [{"id": "KO1", "name": "WALL", "layer": 12, "ruleType": [6], "poly": [180, 0, 220, 0, 220, 200, 180, 200]}],
+    }
+    blk_res60 = pr60.route_pcb_nets(blk_board60, ["N1"], layers=(1, 2), grid_mil=20.0)
+    record("V65D", "pcb_router 遇不可穿越禁布墙返回 BLOCKED 与明确诊断建议",
+           blk_res60["status"] == "BLOCK" and blk_res60["summary"]["failed_nets"] == 1
+           and any("KEEPOUT:WALL" in x.get("blockers", []) for x in blk_res60["per_net"]),
+           str(blk_res60["per_net"]))
+
+    adv_plan60 = ra60.build_repair_plan(
+        pcb_audit={"blocks": [{"code": "PCB.ROUTE.ACUTE_ANGLE", "severity": "BLOCK", "net": "SPI_CLK", "message": "锐角 45°"}]},
+        drc={"errs": [{"category": "Clearance", "errorType": "TrackToPad", "net": "5V", "x": 605.0, "y": 705.0}]},
+        sch_aesthetics={"warnings": [{"code": "SCH.AESTH.ATTR_OVERLAP", "severity": "WARN", "ref": "R1", "message": "位号压线"}]},
+        netlist_verify=rep_bad60,
+        board=pcb_board60,
+    )
+    record("V65E", "repair_advisor 聚合四类报告按 BLOCK→WARN 生成可执行选项菜单",
+           adv_plan60["status"] == "BLOCK"
+           and adv_plan60["summary"]["block_count"] >= 3
+           and adv_plan60["actions"][0]["severity"] == "BLOCK"
+           and all(bool(a["options"]) for a in adv_plan60["actions"]),
+           str(adv_plan60["summary"]))
+
+    # V65F: CLI 端到端离线退出码验证（0 / 1 / 2）
+    with tempfile.TemporaryDirectory() as td60:
+        tdp = Path(td60)
+        (tdp / "exp.json").write_text(json.dumps(exp_nl60), encoding="utf-8")
+        (tdp / "ok.json").write_text(json.dumps(good_nl60), encoding="utf-8")
+        (tdp / "bad.json").write_text(json.dumps(bad_nl60), encoding="utf-8")
+        (tdp / "board.json").write_text(json.dumps(rt_board60), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            c_vn_ok = sb60.main(["verify-netlist", "--expected", str(tdp / "exp.json"), "--actual", str(tdp / "ok.json"), "--json-out", str(tdp / "vn_ok.json")])
+            c_vn_bad = sb60.main(["verify-netlist", "--expected", str(tdp / "exp.json"), "--actual", str(tdp / "bad.json"), "--json-out", str(tdp / "vn_bad.json")])
+            c_rt_ok = pr60.main(["route", "--board", str(tdp / "board.json"), "--nets", "SIG_A,SIG_B", "--grid-mil", "20", "--json-out", str(tdp / "rt.json")])
+            c_adv_bad = ra60.main(["--netlist-verify", str(tdp / "vn_bad.json"), "--json-out", str(tdp / "adv.json")])
+            c_adv_ok = ra60.main(["--netlist-verify", str(tdp / "vn_ok.json")])
+        record("V65F", "四套新脚本 CLI 离线退出码(0/1)与 JSON 落盘完整通过",
+               c_vn_ok == 0 and c_vn_bad == 1 and c_rt_ok == 0 and c_adv_bad == 1 and c_adv_ok == 0
+               and (tdp / "rt.json").exists() and (tdp / "adv.json").exists(),
+               f"codes={(c_vn_ok, c_vn_bad, c_rt_ok, c_adv_bad, c_adv_ok)}")
+
+    # V66A/V66B: jlc_dfm_check inspect 自动诊断（过冲截短 / 覆铜 8mil 描边假阳性 / 盘中孔 EPAD vs 细脚打穿 vs 普通小贴片）
+    import jlc_dfm_check as jdc66
+    syn_dfm66 = {
+        "check": {"board_base_info": {"cu_layers": 2, "board_thickness": 1.6, "size": {"x": 2.0, "y": 2.0}}},
+        "files": [{"file": "Gerber_BoardOutlineLayer.GKO", "boundbox": {"left": 0.0, "bottom": 0.0, "right": 2.0, "top": 2.0}}],
+        "actions": [{
+            "name": "jlc_analysis_signal",
+            "description": "线路层分析",
+            "categories": [
+                {"name": "line_stub", "title": "裸线头", "range": None},
+                {"name": "line2line_same", "title": "同网络走线间距", "range": [4.0, 6.0, 8.0]},
+                {"name": "hole_on_pad", "title": "孔落在焊盘上", "range": None},
+            ],
+            "results": [
+                {
+                    "layer": "Gerber_TopLayer.GTL",
+                    "truncate": [{"cat_num": 0, "orig_num": 2}, {"cat_num": 2, "orig_num": 3}],
+                    "meas": [
+                        {"cat_num": 0, "meas_shape": ["CIRCLE", 100.0, 100.0, 3.0], "name1": "r6", "name2": "null"},
+                        {"cat_num": 0, "meas_shape": ["CIRCLE", 300.0, 100.0, 3.0], "name1": "r6", "name2": "null"},
+                        {"cat_num": 2, "meas_shape": ["CIRCLE", 500.0, 500.0, 6.0], "name1": "r12", "name2": "rect240x300"},
+                        {"cat_num": 2, "meas_shape": ["CIRCLE", 700.0, 500.0, 6.0], "name1": "r12", "name2": "oval26.2x5.9"},
+                        {"cat_num": 2, "meas_shape": ["CIRCLE", 900.0, 500.0, 6.0], "name1": "r12", "name2": "rect31.1x21.3"},
+                    ],
+                },
+                {
+                    "layer": "Gerber_BottomLayer.GBL",
+                    "truncate": [{"cat_num": 1, "orig_num": 1}],
+                    "meas": [
+                        {"cat_num": 1, "meas_shape": [200.0, 200.0, "L", 201.5, 200.0], "name1": "r6", "name2": "r8"},
+                    ],
+                },
+            ],
+        }],
+    }
+    syn_board66 = {
+        "board_bbox": [0.0, 0.0, 2000.0, 2000.0],
+        "pours": [{"id": "pr2", "net": "GND", "layer": 2}],
+        "tracks": [
+            {"id": "t_over", "net": "SIG1", "layer": 1, "width_mil": 6, "x1": 100.0, "y1": 100.0, "x2": 160.0, "y2": 100.0},
+            {"id": "t_cont", "net": "SIG1", "layer": 1, "width_mil": 6, "x1": 160.0, "y1": 100.0, "x2": 200.0, "y2": 100.0},
+            {"id": "t_dead", "net": "SIG2", "layer": 1, "width_mil": 6, "x1": 300.0, "y1": 100.0, "x2": 340.0, "y2": 100.0},
+            {"id": "t_dead_conn", "net": "SIG2", "layer": 1, "width_mil": 6, "x1": 340.0, "y1": 100.0, "x2": 380.0, "y2": 100.0},
+            {"id": "t_gnd_l2", "net": "GND", "layer": 2, "width_mil": 6, "x1": 197.0, "y1": 150.0, "x2": 197.0, "y2": 250.0},
+        ],
+        "pads": [
+            {"id": "p_mid", "net": "SIG1", "layer": 1, "x": 125.0, "y": 100.0, "w": 20.0, "h": 20.0, "is_th": False},
+            {"id": "p_epad", "net": "GND", "layer": 1, "x": 540.0, "y": 540.0, "w": 240.0, "h": 300.0, "is_th": False},
+            {"id": "p_fine", "net": "AUD_L", "layer": 1, "x": 700.0, "y": 500.0, "w": 26.2, "h": 5.9, "is_th": False},
+            {"id": "p_0603", "net": "4G_DP", "layer": 1, "x": 900.0, "y": 500.0, "w": 31.1, "h": 21.3, "is_th": False},
+        ],
+        "vias": [
+            {"id": "v_epad", "net": "GND", "x": 500.0, "y": 500.0, "hole": 12.0, "dia": 20.0},
+            {"id": "v_fine", "net": "AUD_L", "x": 700.0, "y": 500.0, "hole": 12.0, "dia": 20.0},
+            {"id": "v_0603", "net": "4G_DP", "x": 900.0, "y": 500.0, "hole": 12.0, "dia": 20.0},
+        ],
+        "components": [],
+    }
+    with tempfile.TemporaryDirectory() as td66:
+        b66p = Path(td66) / "b66.json"
+        b66p.write_text(json.dumps(syn_board66), encoding="utf-8")
+        bidx66 = jdc66._load_board_index(b66p)
+        ins66 = jdc66.inspect_dfm_categories(syn_dfm66, ["line_stub", "line2line_same", "hole_on_pad"], board_idx=bidx66)
+        ls_diags = {it["near_tracks"][0]["track_id"]: it["diagnosis"] for it in ins66["results"]["line_stub"]["items"]}
+        l2l_diags = [it["diagnosis"] for it in ins66["results"]["line2line_same"]["items"]]
+        hop_diags = {it["near_via"]["via_id"]: it["diagnosis"] for it in ins66["results"]["hole_on_pad"]["items"]}
+        rep66 = jdc66.parse_dfm_data(syn_dfm66, board_idx=bidx66)
+        hop_entry = next(x for x in rep66["warn_items"] if x["category"] == "hole_on_pad")
+        adv66 = ra60.build_repair_plan(dfm=rep66)
+    record("V66A", "jlc_dfm_check inspect 精准区分过冲裸线头(OVERHANG_STUB_TRIM)、真残线与覆铜 8mil 描边假阳性(POUR_OUTLINE_FP)",
+           ls_diags.get("t_over") == "OVERHANG_STUB_TRIM" and ls_diags.get("t_dead") == "TRUE_DEAD_END_STUB"
+           and l2l_diags == ["POUR_OUTLINE_FP"],
+           f"ls={ls_diags} l2l={l2l_diags}")
+    record("V66B", "jlc_dfm_check 与 repair_advisor 自动拆分 2 层板孔落焊盘：EPAD豁免 vs 细脚打穿 vs 普通小贴片高危",
+           hop_diags == {"v_epad": "EPAD_THERMAL_VIA", "v_fine": "FINE_PITCH_PAD_PIERCED", "v_0603": "NORMAL_SMD_VIA_IN_PAD"}
+           and hop_entry.get("via_in_pad_breakdown", {}).get("high_risk_sampled") == 2
+           and hop_entry.get("via_in_pad_breakdown", {}).get("epad_thermal_via_sampled") == 1
+           and any(a["code"] == "DFM.hole_on_pad" for a in adv66["actions"]),
+           f"hop={hop_diags} bd={hop_entry.get('via_in_pad_breakdown')}")
+    empty_dfm66 = {
+        "check": {"board_base_info": {"cu_layers": 2, "board_thickness": 1.6}},
+        "actions": [{"name": "jlc_analysis_signal", "results": []}, {"name": "jlc_analysis_sm", "results": []}],
+    }
+    empty_blocked = False
+    try:
+        jdc66.parse_dfm_data(empty_dfm66)
+    except ValueError:
+        empty_blocked = True
+    record("V66C", "jlc_dfm_check 遇空壳 dfm.zip（所有检测模块 results 为空）按 Fail-Closed 抛错拒绝判 PASS",
+           empty_blocked, f"empty_blocked={empty_blocked}")
+
+    syn_dfm66d = {
+        "check": {"board_base_info": {"cu_layers": 2, "board_thickness": 1.6, "size": {"x": 2.0, "y": 2.0}}},
+        "files": [{"file": "Gerber_BoardOutlineLayer.GKO", "boundbox": {"left": 0.0, "bottom": 0.0, "right": 2.0, "top": 2.0}}],
+        "actions": [{
+            "name": "jlc_analysis_signal",
+            "description": "线路层分析",
+            "categories": [{"name": "pth2line", "title": "钻孔到走线", "range": [7.0, 10.0, 12.0]}],
+            "results": [{
+                "layer": "Gerber_BottomLayer.GBL",
+                "truncate": [{"cat_num": 0, "orig_num": 2}],
+                "meas": [
+                    {"cat_num": 0, "meas_shape": [500.0, 441.0, "L", 500.0, 435.0], "name1": "r118.11", "name2": "r6"},
+                    {"cat_num": 0, "meas_shape": [559.0, 500.0, "L", 565.0, 500.0], "name1": "r118.11", "name2": "r6"},
+                ],
+            }],
+        }],
+    }
+    syn_board66d = {
+        "board_bbox": [0.0, 0.0, 2000.0, 2000.0],
+        "holes": [{"id": "MH1", "kind": "pad_hole", "net": "", "x": 500.0, "y": 500.0, "hole_dia_mil": 118.11, "locked": True}],
+        "pads": [{"id": "MH1", "net": "", "layer": 12, "x": 500.0, "y": 500.0, "w": 0.1, "h": 0.1, "hole": 118.11, "plated": False, "is_th": True}],
+        "tracks": [
+            {"id": "t_clear", "net": "SIG_A", "layer": 2, "width_mil": 6, "x1": 400.0, "y1": 432.0, "x2": 600.0, "y2": 432.0},
+            {"id": "t_tight", "net": "SIG_B", "layer": 2, "width_mil": 6, "x1": 568.0, "y1": 420.0, "x2": 568.0, "y2": 580.0},
+            {"id": "t_obs", "net": "SIG_C", "layer": 2, "width_mil": 6, "x1": 580.0, "y1": 420.0, "x2": 580.0, "y2": 580.0},
+        ],
+        "vias": [],
+        "components": [],
+    }
+    with tempfile.TemporaryDirectory() as td66d:
+        b66dp = Path(td66d) / "b66d.json"
+        b66dp.write_text(json.dumps(syn_board66d), encoding="utf-8")
+        bidx66d = jdc66._load_board_index(b66dp)
+        ins66d = jdc66.inspect_dfm_categories(syn_dfm66d, ["pth2line"], board_idx=bidx66d, severity_filter="RED")
+        p2l_items = ins66d["results"]["pth2line"]["items"]
+        by_tid = {it["near_tracks"][0]["track_id"]: it for it in p2l_items}
+    record("V66D", "jlc_dfm_check inspect 精准关联 pth2line 锁定孔并区分外推侧空旷与外推侧近邻障碍",
+           by_tid.get("t_clear", {}).get("diagnosis") == "HOLE_TO_LINE_PUSH_CLEAR"
+           and by_tid.get("t_clear", {}).get("near_hole", {}).get("hole_id") == "MH1"
+           and by_tid.get("t_tight", {}).get("diagnosis") == "HOLE_TO_LINE_PUSH_WITH_NEIGHBOR"
+           and any("t_obs" in ob["target"] for ob in by_tid.get("t_tight", {}).get("push_advice", {}).get("outer_blockers", [])),
+           f"by_tid={ {k: (v.get('diagnosis'), v.get('push_advice')) for k, v in by_tid.items()} }")
+
+    # V66E: _suggest_via_relocation 淘汰同层被异网线墙隔断的假空位，避免引导弱模型跨线死磕
+    syn_board66e = {
+        "board_bbox": [0.0, 0.0, 1000.0, 1000.0],
+        "pads": [{"id": "p_smd", "net": "SIG_X", "layer": 1, "x": 500.0, "y": 500.0, "w": 30.0, "h": 30.0, "is_th": False}],
+        "vias": [{"id": "v_in_pad", "net": "SIG_X", "x": 500.0, "y": 500.0, "hole": 12.0, "dia": 20.0}],
+        "tracks": [
+            # 原过孔在 L2 有出线
+            {"id": "t_own_l2", "net": "SIG_X", "layer": 2, "width_mil": 6, "x1": 500.0, "y1": 500.0, "x2": 580.0, "y2": 500.0},
+            # 左侧 x=485 处有一条垂直 L2 异网线墙，挡住所有向左 (-X) 的移动路径，但右侧 (+X) 空旷
+            {"id": "t_wall_l2", "net": "OTHER_NET", "layer": 2, "width_mil": 6, "x1": 485.0, "y1": 400.0, "x2": 485.0, "y2": 600.0},
+        ],
+        "components": [],
+    }
+    with tempfile.TemporaryDirectory() as td66e:
+        b66ep = Path(td66e) / "b66e.json"
+        b66ep.write_text(json.dumps(syn_board66e), encoding="utf-8")
+        bidx66e = jdc66._load_board_index(b66ep)
+        rel66e = jdc66._suggest_via_relocation(500.0, 500.0, "SIG_X", "v_in_pad", 20.0, bidx66e)
+    all_right_side = rel66e.get("feasible") and all(c["coord_mil"][0] > 500.0 for c in (rel66e.get("candidates") or []))
+    record("V66E", "盘中孔移孔顾问淘汰同层跨异网线墙假空位，仅推荐拓扑直达侧安全落脚点",
+           bool(all_right_side), f"rel66e={rel66e}")
+
+    # V66F: pad2pad inspect 自动识别同网焊盘↔过孔狭缝(SAME_NET_PAD_TO_VIA_SLIVER)并输出小步外挪安全坐标
+    syn_dfm66f = {
+        "check": {"board_base_info": {"cu_layers": 2, "board_thickness": 1.6, "size": {"x": 2.0, "y": 2.0}}},
+        "files": [{"file": "Gerber_BoardOutlineLayer.GKO", "boundbox": {"left": 0.0, "bottom": 0.0, "right": 2.0, "top": 2.0}}],
+        "actions": [{
+            "name": "jlc_analysis_signal",
+            "description": "线路层分析",
+            "categories": [{"name": "pad2pad", "title": "焊盘距焊盘", "range": [4.0, 6.0, 8.0]}],
+            "results": [{
+                "layer": "Gerber_TopLayer.GTL",
+                "truncate": [{"cat_num": 0, "orig_num": 1}],
+                "meas": [
+                    {"cat_num": 0, "meas_shape": [515.0, 500.0, "L", 516.0, 500.0], "name1": "rect30x30", "name2": "r20"},
+                ],
+            }],
+        }],
+    }
+    syn_board66f = {
+        "board_bbox": [0.0, 0.0, 1000.0, 1000.0],
+        "pads": [{"id": "p_gnd", "net": "GND", "layer": 1, "x": 500.0, "y": 500.0, "w": 30.0, "h": 30.0, "is_th": False}],
+        "vias": [{"id": "v_sliver", "net": "GND", "x": 526.0, "y": 500.0, "hole": 12.0, "dia": 20.0}],
+        "tracks": [],
+        "components": [],
+    }
+    with tempfile.TemporaryDirectory() as td66f:
+        b66fp = Path(td66f) / "b66f.json"
+        b66fp.write_text(json.dumps(syn_board66f), encoding="utf-8")
+        bidx66f = jdc66._load_board_index(b66fp)
+        ins66f = jdc66.inspect_dfm_categories(syn_dfm66f, ["pad2pad"], board_idx=bidx66f, severity_filter="RED")
+        p2p_it = ins66f["results"]["pad2pad"]["items"][0]
+    record("V66F", "jlc_dfm_check inspect 精准识别 pad2pad 同网焊盘↔过孔狭缝并输出小步外挪安全落脚点",
+           p2p_it.get("diagnosis") == "SAME_NET_PAD_TO_VIA_SLIVER"
+           and p2p_it.get("near_via", {}).get("via_id") == "v_sliver"
+           and bool((p2p_it.get("relocation") or {}).get("feasible"))
+           and (p2p_it["relocation"]["best"]["coord_mil"][0] >= 530.0),
+           f"p2p_it={p2p_it.get('diagnosis')} rel={p2p_it.get('relocation')}")
+
+    dfm_doc_txt = (ROOT / "references" / "jlc-dfm.md").read_text(encoding="utf-8")
+    ps_src66 = jdc66.PS_AUTOMATION_SCRIPT
+    record("V66G", "jlc_dfm_check 内置 Win32 强制切换英文输入态(EnsureEnglishIme)与 UIA 实点文件菜单防中文输入法截获",
+           all(k in ps_src66 for k in ("EnsureEnglishIme", "ImmGetDefaultIMEWnd", "0x0283", "0x0050", "00000409", "文件(F)"))
+           and ("中文输入法" in dfm_doc_txt and "EnsureEnglishIme" in dfm_doc_txt),
+           "missing IME guard in PS_AUTOMATION_SCRIPT or jlc-dfm.md")
+
+    # V66H: 小封装 QFN 中心 EPAD 识别 + 中段支线搭接过冲线头识别 + 二阶段 85mil/20mil 移孔顾问
+    syn_dfm66h = {
+        "check": {"board_base_info": {"cu_layers": 2, "board_thickness": 1.6, "size": {"x": 2.0, "y": 2.0}}},
+        "files": [{"file": "Gerber_BoardOutlineLayer.GKO", "boundbox": {"left": 0.0, "bottom": 0.0, "right": 2.0, "top": 2.0}}],
+        "actions": [{
+            "name": "jlc_analysis_signal",
+            "description": "线路层分析",
+            "categories": [
+                {"name": "hole_on_pad", "title": "孔落在焊盘上"},
+                {"name": "line_stub", "title": "裸线头"},
+            ],
+            "results": [{
+                "layer": "Gerber_TopLayer.GTL",
+                "truncate": [{"cat_num": 0, "orig_num": 2}, {"cat_num": 1, "orig_num": 1}],
+                "meas": [
+                    {"cat_num": 0, "meas_shape": ["CIRCLE", 500.0, 500.0, 8.0], "name1": "r16", "name2": "rect59x59"},
+                    {"cat_num": 0, "meas_shape": ["CIRCLE", 900.0, 500.0, 6.0], "name1": "r12", "name2": "rect98x35"},
+                    {"cat_num": 1, "meas_shape": ["CIRCLE", 200.0, 310.0, 10.0], "name1": "r20", "name2": "null"},
+                ],
+            }],
+        }],
+    }
+    qfn_ring_pads = [
+        {"id": f"qp{i}", "net": f"P{i}", "layer": 1, "x": 500.0 + (60.0 if i < 4 else -60.0), "y": 470.0 + (i % 4) * 20.0, "w": 30.0, "h": 11.0, "is_th": False}
+        for i in range(8)
+    ]
+    syn_board66h = {
+        "board_bbox": [0.0, 0.0, 1400.0, 1000.0],
+        "components": [{"ref": "U10", "x": 500.0, "y": 500.0}],
+        "pads": [
+            {"id": "p_qfn_ep", "net": "GND", "layer": 1, "x": 500.0, "y": 500.0, "w": 59.1, "h": 59.1, "is_th": False},
+            {"id": "p_far", "net": "GND", "layer": 1, "x": 900.0, "y": 500.0, "w": 98.0, "h": 35.0, "is_th": False},
+            {"id": "p_blk1", "net": "N1", "layer": 1, "x": 900.0, "y": 540.0, "w": 98.0, "h": 35.0, "is_th": False},
+            {"id": "p_blk2", "net": "N2", "layer": 1, "x": 900.0, "y": 460.0, "w": 98.0, "h": 35.0, "is_th": False},
+        ] + qfn_ring_pads,
+        "vias": [
+            {"id": "v_qfn_ep", "net": "GND", "x": 500.0, "y": 500.0, "hole": 16.0, "dia": 25.0},
+            {"id": "v_far", "net": "GND", "x": 900.0, "y": 500.0, "hole": 12.0, "dia": 24.0},
+            {"id": "v_pwr", "net": "3.3V", "x": 200.0, "y": 200.0, "hole": 12.0, "dia": 20.0},
+        ],
+        "tracks": [
+            {"id": "t_stub_pwr", "net": "3.3V", "layer": 1, "width_mil": 20, "x1": 200.0, "y1": 200.0, "x2": 200.0, "y2": 310.0},
+            {"id": "t_branch_pwr", "net": "3.3V", "layer": 1, "width_mil": 22, "x1": 196.0, "y1": 282.0, "x2": 130.0, "y2": 348.0},
+        ],
+    }
+    with tempfile.TemporaryDirectory() as td66h:
+        b66hp = Path(td66h) / "b66h.json"
+        b66hp.write_text(json.dumps(syn_board66h), encoding="utf-8")
+        bidx66h = jdc66._load_board_index(b66hp)
+        ins66h = jdc66.inspect_dfm_categories(syn_dfm66h, ["hole_on_pad", "line_stub"], board_idx=bidx66h)
+        hop66h = {it["near_via"]["via_id"]: it for it in ins66h["results"]["hole_on_pad"]["items"]}
+        stub66h = ins66h["results"]["line_stub"]["items"][0]
+    record("V66H", "小封装 QFN 中心 EPAD 豁免识别、中段支线搭接过冲截短与二阶段 85mil/20mil 移孔顾问",
+           hop66h.get("v_qfn_ep", {}).get("diagnosis") == "EPAD_THERMAL_VIA"
+           and hop66h.get("v_far", {}).get("relocation", {}).get("feasible") is True
+           and hop66h.get("v_far", {}).get("relocation", {}).get("stage") == 2
+           and stub66h.get("diagnosis") == "OVERHANG_STUB_TRIM"
+           and stub66h.get("trim_anchor", {}).get("kind") == "track_branch",
+           f"qfn={hop66h.get('v_qfn_ep',{}).get('diagnosis')} far={hop66h.get('v_far',{}).get('relocation')} stub={stub66h.get('diagnosis')}/{stub66h.get('trim_anchor')}")
+
+    # V66I: 裸线头精确旋转矩形检测：捕获斜线边沿擦角虚搭焊盘(pad_corner_graze)防误删断网，同时精准识别长条焊盘短边探出真残桩
+    syn_dfm66i = {
+        "check": {"board_base_info": {"cu_layers": 2, "board_thickness": 1.6, "size": {"x": 2.0, "y": 2.0}}},
+        "files": [{"file": "Gerber_BoardOutlineLayer.GKO", "boundbox": {"left": 0.0, "bottom": 0.0, "right": 2.0, "top": 2.0}}],
+        "actions": [{
+            "name": "jlc_analysis_signal",
+            "description": "线路层分析",
+            "categories": [{"name": "line_stub", "title": "裸线头"}],
+            "results": [{
+                "layer": "Gerber_TopLayer.GTL",
+                "truncate": [{"cat_num": 0, "orig_num": 2}],
+                "meas": [
+                    {"cat_num": 0, "meas_shape": ["CIRCLE", 500.0, 469.0, 3.5], "name1": "r7", "name2": "null"},
+                    {"cat_num": 0, "meas_shape": ["CIRCLE", 819.44, 565.29, 5.0], "name1": "r10", "name2": "null"},
+                ],
+            }],
+        }],
+    }
+    syn_board66i = {
+        "board_bbox": [0.0, 0.0, 1200.0, 1200.0],
+        "pads": [
+            {"id": "p_rot", "net": "N_STUB", "layer": 1, "x": 500.0, "y": 500.0, "w": 46.9, "h": 68.0, "rotation": -90, "is_th": False},
+            {"id": "p_graze", "net": "N_GRAZE", "layer": 1, "x": 776.0, "y": 571.6, "w": 31.5, "h": 34.0, "rotation": 90, "is_th": False},
+        ],
+        "vias": [],
+        "tracks": [
+            {"id": "t_real_stub", "net": "N_STUB", "layer": 1, "width_mil": 7, "x1": 500.0, "y1": 500.0, "x2": 500.0, "y2": 469.0},
+            {"id": "t_graze_in", "net": "N_GRAZE", "layer": 1, "width_mil": 10, "x1": 650.0, "y1": 662.01, "x2": 722.72, "y2": 662.01},
+            {"id": "t_graze_stub", "net": "N_GRAZE", "layer": 1, "width_mil": 10, "x1": 722.72, "y1": 662.01, "x2": 819.44, "y2": 565.29},
+        ],
+        "components": [],
+    }
+    with tempfile.TemporaryDirectory() as td66i:
+        b66ip = Path(td66i) / "b66i.json"
+        b66ip.write_text(json.dumps(syn_board66i), encoding="utf-8")
+        bidx66i = jdc66._load_board_index(b66ip)
+        ins66i = jdc66.inspect_dfm_categories(syn_dfm66i, ["line_stub"], board_idx=bidx66i)
+        by_t66i = {it["near_tracks"][0]["track_id"]: it for it in ins66i["results"]["line_stub"]["items"]}
+    record("V66I", "裸线头精确旋转矩形检测：拦截擦角虚搭焊盘防误删断网，并精准识别长条焊盘短边探出残桩",
+           by_t66i.get("t_real_stub", {}).get("diagnosis") == "TRUE_DEAD_END_STUB"
+           and by_t66i.get("t_graze_stub", {}).get("diagnosis") == "OVERHANG_STUB_TRIM"
+           and by_t66i.get("t_graze_stub", {}).get("trim_anchor", {}).get("kind") == "pad_corner_graze",
+           f"by_t66i={ {k: (v.get('diagnosis'), v.get('trim_anchor')) for k, v in by_t66i.items()} }")
+
+    # V66J: 阻焊层(.GTS/.GBS)映射 + bridge(异网高危/密脚分型) + coverage(同网误报/异网露线) + via2pad 三阶段微移缩环解救
+    syn_dfm66j = {
+        "check": {"board_base_info": {"cu_layers": 2, "board_thickness": 1.6, "size": {"x": 2.0, "y": 2.0}}},
+        "files": [{"file": "Gerber_BoardOutlineLayer.GKO", "boundbox": {"left": 0.0, "bottom": 0.0, "right": 2.0, "top": 2.0}}],
+        "actions": [
+            {
+                "name": "jlc_analysis_sm",
+                "description": "阻焊层分析",
+                "categories": [
+                    {"name": "bridge", "title": "阻焊桥", "range": [4.0, 6.0, 8.0]},
+                    {"name": "coverage", "title": "开窗露线", "range": [3.0, 6.0, 8.0]},
+                ],
+                "results": [{
+                    "layer": "Gerber_TopSolderMaskLayer.GTS",
+                    "truncate": [{"cat_num": 0, "orig_num": 2}, {"cat_num": 1, "orig_num": 2}],
+                    "meas": [
+                        {"cat_num": 0, "meas_shape": [210.0, 200.0, "L", 212.5, 200.0], "name1": "rect30x30", "name2": "rect30x30"},
+                        {"cat_num": 0, "meas_shape": [407.9, 200.0, "L", 411.8, 200.0], "name1": "oval7.9x30", "name2": "oval7.9x30"},
+                        {"cat_num": 1, "meas_shape": [600.0, 215.0, "L", 600.0, 216.5], "name1": "rect30x30", "name2": "r8"},
+                        {"cat_num": 1, "meas_shape": [800.0, 215.0, "L", 800.0, 216.5], "name1": "rect30x30", "name2": "r8"},
+                    ],
+                }],
+            },
+            {
+                "name": "jlc_analysis_signal",
+                "description": "线路层分析",
+                "categories": [
+                    {"name": "via2pad", "title": "VIA孔到焊盘", "range": [4.0, 6.0, 8.0]},
+                ],
+                "results": [{
+                    "layer": "Gerber_TopLayer.GTL",
+                    "truncate": [{"cat_num": 0, "orig_num": 1}],
+                    "meas": [
+                        {"cat_num": 0, "meas_shape": [500.0, 616.0, "L", 500.0, 617.0], "name1": "r16", "name2": "rect32x34"},
+                    ],
+                }],
+            },
+        ],
+    }
+    syn_board66j = {
+        "board_bbox": [0.0, 0.0, 1200.0, 1000.0],
+        "pads": [
+            # 异网窄桥 (<3.5mil)
+            {"id": "p_br_a", "net": "GND", "layer": 1, "x": 193.0, "y": 200.0, "w": 30.0, "h": 30.0, "is_th": False},
+            {"id": "p_br_b", "net": "RX+", "layer": 1, "x": 229.5, "y": 200.0, "w": 30.0, "h": 30.0, "is_th": False},
+            # 0.4mm 密脚窄桥 (3.9mil)
+            {"id": "p_qfn_1", "net": "N1", "layer": 1, "x": 400.0, "y": 200.0, "w": 7.9, "h": 30.0, "is_th": False},
+            {"id": "p_qfn_2", "net": "N2", "layer": 1, "x": 415.8, "y": 200.0, "w": 7.9, "h": 30.0, "is_th": False},
+            # coverage 同网 vs 异网
+            {"id": "p_cov_same", "net": "3V3", "layer": 1, "x": 600.0, "y": 200.0, "w": 30.0, "h": 30.0, "is_th": False},
+            {"id": "p_cov_diff", "net": "3V3", "layer": 1, "x": 800.0, "y": 200.0, "w": 30.0, "h": 30.0, "is_th": False},
+            # via2pad 三阶段微移+缩环场景：大孔 16/25 夹在上方焊盘与下方异网线间，缩环至 20 并下移 6mil 才刚好满足 >=4.5mil 焊盘铜距与 >=7mil 异网距
+            {"id": "p_v3", "net": "VDD_1V0", "layer": 1, "x": 500.0, "y": 600.0, "w": 32.0, "h": 34.0, "is_th": False},
+            # 左右加宽障与底部宽障封死 1/2 阶段大步外移，仅留正上方窄缝供 3 阶段缩环微移
+            {"id": "p_blk_l", "net": "BLK1", "layer": 1, "x": 440.0, "y": 600.0, "w": 60.0, "h": 220.0, "is_th": False},
+            {"id": "p_blk_r", "net": "BLK2", "layer": 1, "x": 560.0, "y": 600.0, "w": 60.0, "h": 220.0, "is_th": False},
+            {"id": "p_blk_b", "net": "BLK3", "layer": 1, "x": 500.0, "y": 540.0, "w": 120.0, "h": 70.0, "is_th": False},
+            {"id": "p_blk_t", "net": "BLK4", "layer": 1, "x": 500.0, "y": 695.0, "w": 120.0, "h": 80.0, "is_th": False},
+        ],
+        "vias": [
+            {"id": "v_stage3", "net": "VDD_1V0", "x": 500.0, "y": 626.0, "hole": 16.0, "dia": 25.0},
+        ],
+        "tracks": [
+            {"id": "t_cov_same", "net": "3V3", "layer": 1, "width_mil": 8, "x1": 600.0, "y1": 200.0, "x2": 600.0, "y2": 240.0},
+            {"id": "t_cov_diff", "net": "GND", "layer": 1, "width_mil": 8, "x1": 780.0, "y1": 220.0, "x2": 820.0, "y2": 220.0},
+            # 顶部异网阻挡线（y=654；y=632 移距 6mil 处外径20距焊盘617为5.0mil>=4.5但<6mil，距线654为8.0mil>=7mil）
+            {"id": "t_top_blk", "net": "TP_RTS", "layer": 1, "width_mil": 8, "x1": 460.0, "y1": 654.0, "x2": 540.0, "y2": 654.0},
+        ],
+        "components": [],
+    }
+    with tempfile.TemporaryDirectory() as td66j:
+        b66jp = Path(td66j) / "b66j.json"
+        b66jp.write_text(json.dumps(syn_board66j), encoding="utf-8")
+        bidx66j = jdc66._load_board_index(b66jp)
+        ins66j = jdc66.inspect_dfm_categories(syn_dfm66j, ["bridge", "coverage", "via2pad"], board_idx=bidx66j, severity_filter="RED")
+        br_diags = [it.get("diagnosis") for it in ins66j["results"]["bridge"]["items"]]
+        br_lyrs = [it.get("layer_num") for it in ins66j["results"]["bridge"]["items"]]
+        cov_diags = {it["near_tracks"][0]["track_id"]: it.get("diagnosis") for it in ins66j["results"]["coverage"]["items"]}
+        v3_it = ins66j["results"]["via2pad"]["items"][0]
+        v3_rel = v3_it.get("relocation") or {}
+    record("V66J", "jlc_dfm_check inspect 阻焊层(.GTS)映射、bridge/coverage 自动分型与 via2pad 三阶段微移缩环解救",
+           jdc66._layer_name_to_num("Gerber_TopSolderMaskLayer.GTS") == 1
+           and jdc66._layer_name_to_num("Gerber_BottomSolderMaskLayer.GBS") == 2
+           and br_lyrs == [1, 1]
+           and "DIFF_NET_BRIDGE_HIGH_RISK" in br_diags
+           and "FINE_PITCH_SOLDER_BRIDGE" in br_diags
+           and cov_diags.get("t_cov_same") == "SAME_NET_COVERAGE_FP"
+           and cov_diags.get("t_cov_diff") == "DIFF_NET_EXPOSED_TRACK"
+           and v3_rel.get("feasible") is True
+           and v3_rel.get("stage") == 3
+           and v3_rel.get("suggested_outer_mil") == 20,
+           f"br={br_diags}/{br_lyrs} cov={cov_diags} v3={v3_rel}")
+
+
+    import readback_guard as rb63
+    import tempfile as tf63
+    with tf63.TemporaryDirectory() as td63:
+        from pathlib import Path as Path63
+        paths = [Path63(td63) / n for n in ("before", "target", "live")]
+        head = '{"type":"DOCHEAD"}||{"uuid":"doc","docType":"PCB"}|'+chr(10)
+        row = '{"type":"LINE","ticket":1,"id":"a"}||{"width":6}|'
+        for p, line in zip(paths, (row, row.replace("6", "8"))):
+            p.write_text(head + line, encoding="utf-8")
+        for j, (line, state) in enumerate([(row, "UNCHANGED"), (row.replace("6","8").replace(":1,",":3,"), "TARGET"),
+                (row.replace("6","9"), "DRIFT"), (row + chr(10) + row, "INVALID"), (row + chr(0xfffd), "INVALID"),
+                (row + chr(10) + head, "INVALID"), (row.replace('"a"', '"b"'), "DRIFT")]):
+            paths[2].write_text(head + line, encoding="utf-8")
+            try:
+                actual = rb63.compare(*paths)["status"]
+            except ValueError:
+                actual = "INVALID"
+            record("RB63" + str(j), "写入后原生快照 " + state, state == actual, actual)
+
+    # 0.66 只用合成图元与离线求解，保留能重现过往假通过的反例。
+    import route_trials as trials66
+
+    def rejects66(fn):
+        try:
+            fn()
+        except ValueError:
+            return True
+        return False
+
+    def pin66(ref, x, y, direction):
+        return {"ref": ref, "pins": [{"number": "1", "dir": direction, "x": x, "y": y}]}
+
+    endpoints66 = [pin66("U1", 100, 100, "right"), pin66("R1", 240, 100, "left")]
+    intent66 = {"connect": [{"pins": ["U1.1", "R1.1"], "net": "SRC", "force_direct": True}]}
+    expected66 = {"SRC": ["U1.1", "R1.1"]}
+    def draw66(dx=40, expected=expected66, **extra):
+        snap = dict(components=endpoints66 + [pin66("J1", 100+dx, 100, "down")], **extra)
+        return sb60.route_schematic_connections(snap, intent66, expected=expected)
+
+    detour66 = draw66()
+    record("SCH66A", "遇不应连接的引脚先绕行，保持直连",
+           detour66["status"] == "PASS" and not detour66["labels"]
+           and (14, 10) not in sb60._raster_segs_to_grid(detour66["wires"][0]["segments"], 10), detour66)
+    for index, (direction, x, y) in enumerate([("right", 110, 100), ("up", 100, 110)]):
+        blocked = sb60.route_schematic_connections(
+            {"components": [pin66("U1", 100, 100, direction), pin66("J1", x, y, "down")]},
+            {"labels": [["U1.1", "SRC"]]})
+        record("SCH66B"+str(index), "标签不可压过未接脚", blocked["status"] == "BLOCK", blocked)
+    record("SCH66C", "本批预期查漏脚、多脚、错网",
+           all(draw66(expected=x)["status"] == "BLOCK" for x in
+               ({"SRC": ["U1.1"]}, {"SRC": ["U1.1", "R1.1", "J1.1"]}, {"OTHER": ["U1.1", "R1.1"]})), "")
+    record("SCH66D", "空网表和同脚多网无效",
+           all(rejects66(lambda: sb60.verify_golden_netlist(x, expected66)) for x in
+               ({}, {"SRC": []}, dict(expected66, SECOND=["U1.1"]))), "")
+    record("SCH66E", "旧线占用引脚出口不得叠写",
+           draw66(wires=[{"line": [[110, 80, 110, 120]]}])["status"] == "BLOCK", "")
+    record("SCH66F", "不同类型的声明也不能一脚多网",
+           rejects66(lambda: sb60.route_schematic_connections({"components": endpoints66},
+                     dict(intent66, power=[["U1.1", "VDD"]]))), "")
+    old66 = draw66(netflags=[{"x": 150, "y": 90}])
+    record("SCH66G", "重排时避开旧旗锚点", old66["status"] == "PASS" and
+           (15, 9) not in sb60._raster_segs_to_grid(old66["wires"][0]["segments"], 10), old66)
+    job66 = dict(nets=["SIG_A", "SIG_B"], width_mil=8, clearance_mil=6, via_dia_mil=20, via_drill_mil=12, grid_mil=20)
+    board66 = dict(rt_board60, unit="pcb_mil")
+    missed66 = pr60.route_pcb_nets(board66, ["SIG_A", "TYPO"], grid_mil=20)
+    record("PCB66A", "部分请求网无焊盘不能假通过",
+           missed66["status"] == "BLOCK" and missed66["summary"]["failed_nets"] == 1, missed66["summary"])
+    layer66 = pr60.route_pcb_nets(board66, ["SIG_A"], layers=[2])
+    record("PCB66B", "不能用另一层接贴片脚", layer66["status"] == "BLOCK", layer66)
+    left66 = dict(net="P", x1=0, y1=0, x2=20, y2=20, layer=1, width_mil=8)
+    right66 = dict(left66, net="N", y1=20, y2=0)
+    def hit66(t):
+        return list(pr60.conflicts({"tracks": [left66], "via_centers": []}, {"tracks": [t], "vias": []}, 6))
+    record("PCB66C", "格心交叉在同层阻断，异层投影另查回流",
+           bool(hit66(right66)) and not hit66(dict(right66, layer=2)), "")
+    record("PCB66D", "异网平行净距按铜边判定",
+           bool(hit66(dict(right66, y1=33, y2=33))) and not hit66(dict(right66, y1=34, y2=34)), "")
+    record("PCB66E", "不同层的直线也必须避让贯通孔", bool(list(pr60.conflicts(
+           {"tracks": [dict(left66, layer=2)], "via_centers": []},
+           {"tracks": [], "vias": [{"net": "X", "dia_mil": 20, "x": 10, "y": 10}]}, 6))), "")
+    results66 = trials66.compare(board66, job66)
+    rows66 = results66["trials"]
+    record("PCB66F", "对比顺序与同层试排，逐网报告代价",
+           results66["status"] == "REVIEW" and len(rows66) == 4
+           and rows66[1]["order"] == job66["nets"][::-1]
+           and "length_mm" in rows66[1]["worse_than_first_valid"]["SIG_A"]
+           and rows66[1]["metrics"]["SIG_B"]["length_mm"] < rows66[0]["metrics"]["SIG_B"]["length_mm"],
+           [r["state"] for r in rows66])
+    record("PCB66K", "几何相同的试排去重，计算本批最小线间净距",
+           results66["unique_candidates"] == 2 and rows66[2]["same_geometry_as"] == "A"
+           and rows66[0]["batch_track_gap_mil"] == 12 and rows66[1]["batch_track_gap_mil"] > 42
+           and trials66.batch_gap([left66]) is None, "")
+    record("PCB66G", "拒绝覆盖旧线、缺单位、多端和无效工艺",
+           all(rejects66(lambda: trials66.options(snap, job)) for snap, job in (
+               (dict(board66, tracks=[dict(left66, net="SIG_A")]), job66), (rt_board60, job66),
+               (dict(board66, pad_centers=board66["pad_centers"] + board66["pad_centers"][:1]), job66),
+               (board66, dict(job66, clearance_mil=0)))), "")
+    record("PCB66H", "阻塞时不给出可复核候选",
+           trials66.compare(dict(blk_board60, unit="pcb_mil"), dict(job66, nets=["N1"]))["status"] == "BLOCK", "")
+    plan66 = rows66[0]["plan"]
+    record("PCB66I", "缺首段不能把较短的残线算作候选",
+           trials66.path_metrics("SIG_A", board66["pad_centers"][:2],
+                                 dict(plan66, tracks=plan66["tracks"][1:])) is None, "")
+    record("PCB66J", "不能把机壳地孔当作已知主地回流",
+           pr60._find_nearest_gnd_via_mm(0, 0, {"via_centers": [{"net":"GND_EARTH", "x":0, "y":1}]}) is None, "")
+
+
+    # 0.67 焊盘出线、本体禁区与过孔
+    import pcb_escape as esc67
+    pad67 = dict(net="N", layer=1, x=100, y=200, width_mil=40, height_mil=20, rotation=0)
+    def seg67(x1=100, y1=200, x2=100, y2=250, **extra):
+        return dict(dict(net="N", layer=1, width_mil=8, x1=x1, y1=y1, x2=x2, y2=y2), **extra)
+
+    def check67(pad, line, **extra):
+        return esc67.check(dict(pad_centers=[pad], **extra), [line], [])[0]
+
+    for i, (name, pad, line, bad) in enumerate([
+        ("侧边正中", pad67, seg67(), True),
+        ("反向接入侧边", pad67, seg67(y1=250, y2=200), True),
+        ("两端在外的穿盘", pad67, seg67(y1=160), True),
+        ("焊盘内部短段", pad67, seg67(y2=205), False),
+        ("短段越过侧边", pad67, seg67(y1=209.9, y2=210.1), True),
+        ("端面直出", pad67, seg67(x2=150, y2=200), False),
+        ("斜向穿角", pad67, seg67(x2=150), True),
+        ("旋转后直出", dict(pad67, rotation=90), seg67(), False),
+        ("反向内出", dict(pad67, exit_dir="-x"), seg67(x2=150, y2=200), True),
+        ("显式方向优先", dict(pad67, exit_dir="+y"), seg67(), False),
+        ("圆形及通孔不套矩形长轴", dict(pad67, is_th=True), seg67(), False),
+        ("另一层同名线", pad67, seg67(layer=2), False),
+    ]):
+        found = check67(pad, line)
+        record("ESC67A"+str(i), name, bool(found)==bad, found)
+    pair67 = [dict(pad67, ref="R1", x=x, width_mil=20, height_mil=40) for x in (100,200)]
+    record("ESC67B", "两端器件按端头轴向向外，不能按铜盘长边向内",
+           [p["_dirs"] for p in esc67.pad_rules(dict(pad_centers=pair67))]==[(4,), (0,)], "")
+    zone67 = dict(name="U7", bbox=[250,130,350,270], layers=[2])
+    test67 = dict(unit="pcb_mil", pad_centers=[], route_zones=[zone67])
+    def zonehits67(layer, y, **kw):
+        return esc67.check(dict(test67, **kw), [seg67(100,y,500,y,layer=layer)], [])[0]
+    record("ESC67C", "区分层号、两端在外及线宽擦边", bool(zonehits67(2,127))
+           and not zonehits67(2,125) and not zonehits67(1,150), "")
+    record("ESC67D", "过孔中心在外但铜环侵入", bool(esc67.check(test67, [],
+           [dict(x=245, y=160, outer_dia_mil=20, net="P")])[0]), "")
+    coarse67 = zonehits67(2,175,route_zones=[],components=[dict(ref="R7",bbox=zone67["bbox"])])
+    record("ESC67E", "粗框只提示，不冒充真实禁区", coarse67[0]["severity"]=="WARN", coarse67)
+    record("ESC67F", "无效禁区层号、出线方向不能被忽略",
+           rejects66(lambda: esc67.zones(dict(route_zones=[dict(zone67,layers=[])]))) and
+           rejects66(lambda: check67(dict(pad67,exit_dir="horizontal"),seg67())), "")
+    body67 = dict(unit="pcb_mil",board_bbox=[0,0,600,400],pad_centers=[pad67,dict(pad67,x=500)],
+                  components=[dict(ref="U1",body_bbox=zone67["bbox"])])
+    route67 = pr60.route_pcb_nets(body67, ["N"])
+    record("ESC67G", "求解器主动绕开已核实本体，回验无穿线", route67["status"]=="PASS"
+           and not esc67.check(body67,route67["tracks"],route67["vias"])[0]
+           and any(t["y2"]<130 or t["y2"]>270 for t in route67["tracks"]), route67["per_net"])
+    across67 = dict(body67,components=[],pad_centers=[dict(pad67,x=300,y=y) for y in (100,300)])
+    turn67 = pr60.route_pcb_nets(across67, ["N"])
+    record("ESC67H", "目标在正上方仍从端面出发和接入", turn67["status"]=="PASS"
+           and turn67["tracks"][0]["y2"]==100 and turn67["tracks"][-1]["y1"]==300, turn67["per_net"])
+    record("ESC67I", "错误扇出方向拦截",
+           rejects66(lambda: pr60.generate_bus_fanout([pad67], side="up")), "")
+    audit67 = prg60.check_routing_angles(dict(body67, tracks=[seg67()], polylines=[
+        dict(net="W",layer=2,width_mil=8,points=[[100,200],[500,200]])]),prg60.load_routing_rules())
+    record("ESC67J", "走线守卫同时覆盖侧出和背面折线",
+           {"PCB.ROUTE.PAD_SIDE_EXIT","PCB.ROUTE.BODY_KEEPOUT"} <= {v["code"] for v in audit67["violations"]},
+           audit67["violations"])
+    record("ESC67K", "毫米快照按真实线宽检查", bool(esc67.check(dict(test67,unit="mm"),[
+           seg67(100,129.95,500,129.95,layer=2)],[])[0]), "")
+    record("ESC67L", "整板贯穿禁区不得跨层绕过", pr60.route_pcb_nets(
+           dict(body67,route_zones=[dict(zone67,bbox=[200,0,400,400],layers="all")]),["N"])["status"]=="BLOCK","")
+
+
+    plan68 = ra60.build_repair_plan(pcb_audit=audit67,netlist_verify=rep_bad60,max_items=1)
+    record("HELP68D","只展示一项时仍统计全部阻断，并优先查电气意图",
+           len(plan68["actions"])==1 and plan68["summary"]["block_count"]>=3
+           and plan68["focus"]["code"].startswith("SCH.NET.") and plan68["focus"]["recheck"],str(plan68))
+    for j68, invalid68 in enumerate([{}, {"overall":"BLOCK","violations":[]}, {"gates":{"g":{"status":"PASS"}}},
+            {"overall":"PASS","reports":{"routing":{"violations":[{"code":"X"}]}}},
+            {"reports":{"routing":{"violations":[]}},"gates":{"routing":{"status":"BLOCK","blocks":1}}},
+            {"status":"BLOCK","trials":[{"state":"BLOCK"}]}, {"issues":[{"severity":"?","code":"X"}]},
+            {"total_blocks":2,"issues":[{"code":"X"}]}]):
+        record("HELP68E"+str(j68),"缺失、错误类型或矛盾报告不能输出通过",
+               rejects66(lambda: ra60.build_repair_plan(pcb_audit=invalid68)),str(invalid68))
+    record("HELP68F","DRC 分类统计有错误而无明细时不能通过",
+           rejects66(lambda: ra60.build_repair_plan(drc={"cats":[{"count":2}],"errs":[]})),"")
+    shape68 = ra60.build_repair_plan(pcb_audit=dict(findings=[],scope=dict(
+        smd_pads=4,direction_pads=1,confirmed_zones=0,centerline_only=2)))
+    record("HELP68G","方向未覆盖、无已确认本体、缺线宽逐一列出",
+           len(shape68["unverified"])==3 and shape68["focus"]["code"]=="REVIEW_SCOPE",str(shape68))
+    details68 = ra60.build_repair_plan(pcb_audit=audit67)
+    record("HELP68H","侧出和禁区得到各自的修复动作",
+           len({a["options"][0] for a in details68["actions"] if a["code"] in
+                ("PCB.ROUTE.PAD_SIDE_EXIT","PCB.ROUTE.BODY_KEEPOUT")})==2,str(details68["actions"]))
+
+    a69,b69 = rows66[:2]
+    record("DELTA69A","首个可评方案自身差量全零",
+           all(v==0 for values in a69["delta_vs_base"].values() for v in values.values()),"")
+    record("DELTA69B","逐网有符号变化保留受益和代价",
+           b69["delta_vs_base"]["SIG_A"]["length_mm"] > 0 and b69["delta_vs_base"]["SIG_B"]["length_mm"] < 0,
+           str(b69["delta_vs_base"]))
+    record("DELTA69C","等价几何不虚构变化", a69["delta_vs_base"]==rows66[2]["delta_vs_base"],"")
+    blocked69 = trials66.compare(dict(blk_board60,unit="pcb_mil"),dict(job66,nets=["N1"]))
+    record("DELTA69D","全阻断无基准，不给伪零差量", blocked69["base_trial"] is None
+           and all("delta_vs_base" not in row for row in blocked69["trials"]),"")
+    import layout_trials as lt70
+    import layout_drill as drill70
+    import experience_match as em70
+    import schematic_aesthetics_guard as ag70
+    import sch_builder as sb70
+    f70 = drill70.fixture(311)
+    b70, j70, s70 = [f70[k] for k in ("board", "job", "intent")]
+    out70 = lt70.compare(b70, j70, s70)
+    record("LAY70S", "高速网别名跟随现有规则", all("special" in lt70.hints(n) for n in ["DDR_A0","RMII_RX","SPI_A"]), "")
+    record("LAY70A", "试放后逐网试走，旋转消除超长", out70["selected"] == "1A"
+           and all(m["length_mm"] == 6.604 and not m["vias"] for m in out70["metrics"].values()), "")
+    record("LAY70B", "原位不可评不报虚假节省", out70["baseline"] is None and "delta" not in out70, "")
+    record("LAY70C", "原始快照和预算不变", f70 == drill70.fixture(311), "")
+    record("LAY70D", "包络碰撞先于求解拦截", any(r["reason"] == "ENVELOPE J1" for r in out70["trials"]), "")
+    record("LAY70E", "引脚配对不代表回流合格", out70["electrical"]["loop_status"] == "PIN_PAIRS_ONLY"
+           and "actual_return_copper" in out70["not_checked"], "")
+    risk70 = out70["electrical"]["proximity"]
+    record("LAY70F", "层间投影按两段铜宽扣减", len(risk70) == 1 and risk70[0]["layers"] == [1, 2]
+           and risk70[0]["xy_gap_mil"] == 4 and risk70[0]["nets"] == ["SW", "FB"], "")
+    turn70, comp70 = lt70.reposition(b70, "R1", [0, 0, 90])
+    record("LAY70G", "旋转同步出口、焊盘与本体", turn70["pad_centers"][-2]["exit_dir"] == "+y"
+           and turn70["pad_centers"][-2]["y"] == comp70["y"]+40 and comp70["bbox"][2]-comp70["bbox"][0] == 48, "")
+    for k70, mutate70 in enumerate([
+            lambda b,j,s: b["components"][-1].update(locked=True),
+            lambda b,j,s: b["components"][-1].pop("locked"),
+            lambda b,j,s: b["components"][0].pop("body_bbox"),
+            lambda b,j,s: b["pad_centers"][0].pop("exit_dir"),
+            lambda b,j,s: s["roles"].update(AUX_IN="sensitive"),
+            lambda b,j,s: s["loops"][0].update({"return":["J1.3","U1.3"]}),
+            lambda b,j,s: s["poses"].append([0,0,45]),
+            lambda b,j,s: s["poses"].append([0,0,0]),
+            lambda b,j,s: b["tracks"][0].update(net="AUX_OUT"),
+            lambda b,j,s: s["limits"]["AUX_IN"].update(vias=True),
+            lambda b,j,s: b.update(pours=[{"net":"GND"}]),
+            lambda b,j,s: s["roles"].update(SW="ordinary")]):
+        args70 = list(drill70.fixture(312).values())
+        mutate70(*args70)
+        record("LAY70H"+str(k70), "数据缺失或保护角色冲突拒绝试排",
+               rejects66(lambda: lt70.validate(*args70) or lt70.electrical(*args70)), "")
+    spec70 = drill70.fixture(313)["intent"]
+    spec70["poses"] = spec70["poses"][:2]
+    no70 = lt70.compare(b70, j70, spec70)
+    record("LAY70I", "单网超长不得通过", no70["status"] == "BLOCK" and no70["selected"] is None
+           and "plan" not in no70 and any("AUX_OUT.length_mm" in r["reason"] for r in no70["trials"]), "")
+    normal70 = list(drill70.fixture(312).values())
+    normal70[2]["poses"] = [[0,0,0],[0,-80,0]]
+    for lim70 in normal70[2]["limits"].values():
+        lim70["length_mm"] = 20
+    better70 = lt70.compare(*normal70)
+    record("LAY70J", "原位可行保留逐网差量", better70["baseline"] and better70["selected"] == "1A"
+           and all(m["length_mm"] < 0 for m in better70["delta"].values()), str(better70.get("delta")))
+    record("LAY70K", "孔与线段中部净距", lt70.copper_error(dict(b70,holes=[dict(x=200,y=b70["pad_centers"][0]["y"],hole_dia_mil=10)]),
+           out70["plan"],6) == "HOLE_GAP", "")
+    for k70, text70 in enumerate(["采样线回流缺口","原理图空网","美化后网表变化"]):
+        record("EXP70"+str(k70), "检索实操故障", bool(em70.match(text70)), "")
+    def asset70(k):
+        return lt70.trials.read(ROOT/"assets"/("two-lanes."+k+".json"))
+    route70 = sb70.route_schematic_connections(sb70.enrich_pins_snapshot(asset70("pins")), asset70("conn"),
+                                               expected=asset70("batch"))
+    page70 = asset70("page")
+    record("SCH70A", "双通道反脚序样板与独立线段一致", route70["status"] == "PASS" and
+           {w["net"]:w["segments"] for w in route70["wires"]} == {w["net"]:[w["segment"]] for w in page70["wires"]}, "")
+    record("SCH70B", "双通道几何样板无告警", ag70.audit_aesthetics(page70)["overall"] == "PASS", "")
+    page70["wires"][0]["segment"][-1] += 40
+    record("SCH70C", "样板斜线不可通过", ag70.audit_aesthetics(page70)["overall"] == "BLOCK", "")
+
+    import module_drill as md71
+    import reference_audit as ref71
+    f71 = md71.make(411)
+    b71,j71,s71,t71,g71 = f71.values()
+    res71 = lt70.compare(b71,j71,s71)
+    record("MOD71A","双件组合择优，串联内部网与外部网都走通",
+           res71["status"]=="REVIEW" and res71["poses"]==([0,-80,0],[0,80,0])
+           and len(res71["metrics"])==3 and res71["metrics"]["AUX_MID"]["length_mm"]==3.048,"")
+    record("MOD71B","能布通仍拦截占满预留窗口的方案",
+           res71["trials"][0]["reason"]==["CAPACITY window"] and res71["baseline"] is None,"")
+    record("MOD71C","保留通道按扣净距后线数计算",
+           res71["cuts"]["window"]==dict(slots=3,reserve=1,spare=2),"")
+    record("MOD71D","原始几何不被候选污染",f71==md71.make(411),"")
+    allbad71=lt70.compare(*list(md71.make(412).values())[:3])
+    record("MOD71E","保留预算不可满足时不给伪候选",allbad71["status"]=="BLOCK" and allbad71["selected"] is None
+           and "plan" not in allbad71 and all(r["reason"]==["CAPACITY window"] for r in allbad71["trials"]),"")
+    y71=b71["pad_centers"][0]["y"]
+    rigid71=[dict(refs=["R1","R2"],pivot=[396,y71],poses=[[0,0,0],[0,0,180]])]
+    rigidb71,rc71=lt70.move_groups(b71,rigid71,[[0,0,180]])
+    record("MOD71F","绕公共轴旋转后两件互换位置，终态才查碰撞",
+           rc71[0]["x"]==496 and rc71[0]["y"]==y71-80 and rc71[1]["x"]==296
+           and rigidb71["pad_centers"][-1]["exit_dir"]=="-x"
+           and all(not lt70.placement_error(rigidb71,c,8) for c in rc71),"")
+    record("MOD71G","一个刚体含两器件也可规划",len(lt70.validate(b71,j71,dict(s71,groups=rigid71)))==2,"")
+    cut71=dict(name="h",axis="y",at=170,span=[230,310],layer=2,reserve=0)
+    def cap71(plan):
+        return lt70.capacity(b71,plan,cut71,j71)["slots"]
+    record("MOD71H","横截面只计目标层，过孔影响两层",cap71(dict(tracks=[],vias=[]))==5
+           and cap71(dict(tracks=[],vias=[dict(x=270,y=170,dia_mil=24)]))==2,"")
+    for n71,change71 in enumerate([
+            lambda f:f["intent"]["groups"][1].update(refs=["R1"]),
+            lambda f:f["intent"]["groups"][0].update(poses=[[0,0,0]]+[[k,0,0] for k in range(1,13)]),
+            lambda f:f["intent"]["groups"][0].update(poses=[[1,0,0]]),
+            lambda f:f["intent"]["cuts"][0].update(span=[50,40]),
+            lambda f:f["intent"]["cuts"][0].update(reserve=True),
+            lambda f:f["intent"]["cuts"][0].update(at=900),
+            lambda f:f["board"]["components"][-1].update(locked=True),
+            lambda f:f["intent"].update(cuts=[])]):
+        fx71=md71.make(411)
+        change71(fx71)
+        record("MOD71I"+str(n71),"拒绝非法分组、锁定器件或截面参数",
+               rejects66(lambda:lt70.validate(*list(fx71.values())[:3])),"")
+    ar71=ref71.audit(t71,g71,["SENSE"],.25)
+    an71=ar71["nets"]["SENSE"]
+    record("REF71A","孔洞缺口按实长定位",ar71["status"]=="BLOCK" and an71["coverage_pct"]==90
+           and an71["gap_mm"]==.508 and an71["gaps"][0]["xy_mil"]==[[180,100],[200,100]],"")
+    rev71=dict(t71,tracks=[dict(t71["tracks"][0],x1=300,x2=100)])
+    record("REF71B","反向线和恰等预算",ref71.audit(rev71,g71,["SENSE"],.508)["status"]=="REVIEW"
+           and ref71.audit(rev71,g71,["SENSE"])["nets"]["SENSE"]["gap_mm"]==.508,"")
+    other71=dict(t71,tracks=[dict(t71["tracks"][0],layer=2)])
+    record("REF71C","对层空铜不能拿本层代替",ref71.audit(other71,g71,["SENSE"],0)["nets"]["SENSE"]["coverage_pct"]==0,"")
+    record("REF71D","累计两处缺口不能逐段放行",ref71.audit(dict(t71,tracks=t71["tracks"]*2),g71,["SENSE"],.6)["status"]=="BLOCK","")
+    for i71,bad71 in enumerate([dict(g71,revision="stale"),dict(g71,connectivity_verified=False),
+            dict(g71,unit="mm"),dict(g71,source="outline"),dict(g71,layers={"1":[]}),
+            dict(g71,layers={"1":[],"2":[[[[1,1],[3,1],[3,3],[1,3]]]]})]):
+        record("REF71E"+str(i71),"拒绝旧版、未核实、缺层和未闭合参考铜",rejects66(lambda:ref71.audit(t71,bad71,["SENSE"])),"")
+    record("REF71F","目标网缺失不能视作全覆盖",rejects66(lambda:ref71.audit(t71,g71,["OTHER"])),"")
+    record("REF71G","共线铜边界不当成稳定覆盖",ref71.cover((40,10),(200,10),ref71.prepare(g71,t71["revision"])[2])[1]==[[0.,1.]],"")
+
+    import board_planner as bp72
+    import planner_drill as pd72
+    auto72=pd72.make(511)
+    plan72=bp72.solve(auto72["board"],auto72["job"],auto72["intent"])
+    survey72=plan72["survey"]
+    record("PLAN72A","按双脚串件识别三网链和边界，不跨芯片合并",
+           survey72["modules"]==[dict(nets=["AUX_IN","AUX_MID","AUX_OUT"],series=["R1","R2"],anchors=["J1","U1"])],"")
+    record("PLAN72B","角色识别覆盖专用网、供电与返回",
+           survey72["queue"]["critical"]==["FB","SW"] and survey72["queue"]["power_return"]==["GND","VDD"],"")
+    record("PLAN72C","给位移范围即可联合找出相向平移",
+           plan72["moves"]==dict(R1=(0,-80,0),R2=(0,80,0)) and plan72["selected"]!=0 and plan72["considered"]>6,"")
+    record("PLAN72D","原位未达预留要求不能虚报节省",
+           "delta" not in plan72 and plan72["trials"][0]["attempts"][0]["reason"]==["window"],"")
+    record("PLAN72E","未声明不放入普通队列",
+           not bp72.survey(auto72["board"],{})["queue"]["ordinary"],"")
+    risk72=bp72.survey(auto72["board"],dict(auto72["intent"]["roles"],AUX_OUT="sensitive"))
+    record("PLAN72F","保护角色沿串件传递，改网名也不能降级",
+           not risk72["queue"]["ordinary"] and risk72["nets"]["AUX_IN"]["check_series_from"]=="AUX_MID","")
+    fx72=pd72.make(511)
+    fx72["board"]["pad_centers"][-1]["net"]=""
+    record("PLAN72G","空脚列明、不猜测网名",bp72.survey(fx72["board"],{})["open_pins"]==["R2.2"],"")
+    b72,j72,s72 = pd72.crossing()
+    first72=bp72.solve(b72,j72,s72)
+    logs72=first72["trials"][0]["attempts"]
+    record("PLAN72H","整板按同层交叉竞争排序，批内按预算余量重排",
+           first72["survey"]["queue"]["ordinary"]==["SIG_A","SIG_B","KEEP"] and
+           logs72[0]["order"]==["KEEP","SIG_A","SIG_B"],"")
+    record("PLAN72I","首轮超长只撤回冲突线、保留第三网",logs72[0]["failed"]=={"SIG_B":["length_mm"]}
+           and logs72[1]["kept"]==["KEEP"] and logs72[1]["removed"]==["SIG_A"] and
+           logs72[1]["order"]==["SIG_B","SIG_A"],"")
+    record("PLAN72J","重排后复查全部预算和实际线长",first72["selected"]==0 and
+           first72["metrics"]["SIG_B"]["length_mm"]==10.16 and first72["metrics"]["SIG_A"]["length_mm"]==22.2031,"")
+    record("PLAN72K","无关候选原样保留、板上原铜不收入候选",
+           [t for t in first72["candidate"]["tracks"] if t["net"]=="KEEP"]==bp72.route(b72,j72,["KEEP"],(1,))["tracks"]
+           and all(t["net"]!="FROZEN" for t in first72["candidate"]["tracks"]),"")
+    stuck72=pd72.make(512)
+    stop72=bp72.solve(stuck72["board2"],stuck72["job2"],stuck72["intent2"])
+    record("PLAN72L","挤占另一网预算时丢弃半成品",stop72["status"]=="BLOCK" and stop72["selected"] is None
+           and "candidate" not in stop72 and "SIG_A" in stop72["trials"][0]["attempts"][-1]["failed"],"")
+    record("PLAN72M","首轮、重排和无解都不改输入",auto72==pd72.make(511) and (b72,j72,s72)==pd72.crossing()
+           and stuck72==pd72.make(512),"")
+    record("PLAN72N","已布网即使声明普通也必须排除",
+           "FROZEN" in bp72.survey(b72,dict(s72["roles"],FROZEN="ordinary"))["queue"]["existing"],"")
+    for i72,w72 in enumerate([dict(dx=[1,50],dy=[0,0],angles=[0]),dict(dx=[0,0],dy=[0,0],angles=[0,45]),
+            dict(dx=[-500,500],dy=[0,0],angles=[0]),dict(dx=[0,0],dy=[0,0],angles=[0,0]),
+            dict(dx=[0,0],dy=[0,0],angles=[0]),dict(dx=[0,100],dy=[0,100],angles=[0,90,180,270])]):
+        record("PLAN72O"+str(i72),"窗口非法或规模越界必须停止", rejects66(lambda:bp72.allowed(w72,20)),"")
+    record("PLAN72P","角度和位移不越过批准范围",
+           bp72.allowed(dict(dx=[-35,18],dy=[0,0],angles=[180,0]),20)==[(-20,0,0),(-20,0,180),(0,0,0),(0,0,180)],"")
+    both72=md71.make(411)
+    both72["board"]["components"][-2]["layer"]=2
+    for p72 in both72["board"]["pad_centers"]:
+        if p72["ref"]=="R1": p72["layer"]=2
+    record("PLAN72Q","跨面组件各自按所属层校验",len(lt70.validate(*list(both72.values())[:3]))==4,"")
+    both72["board"]["pad_centers"][-4]["layer"]=1
+    record("PLAN72R","首件焊盘层不符时不能误用末件层号",rejects66(lambda:lt70.validate(*list(both72.values())[:3])),"")
+    record("PLAN72S","原线影响范围仅限本批，不能拆除板上固定线",
+           bp72.affected(b72,j72,dict(tracks=b72["tracks"]),{"SIG_B":["NET:FROZEN"]})==[],"")
+
+    import electrical_review as er73
+    import electrical_drill as ed73
+    def codes73(f):
+        return {i["code"] for i in er73.review(**f)["issues"]}
+    f73=ed73.fixture(614)
+    r73=er73.review(**f73)
+    record("ELE73A","合成基准只可复核且明确未测项",r73["status"]=="REVIEW" and not r73["issues"]
+           and "actual_current_path" in r73["not_checked"] and "oscillator_startup" in r73["not_checked"],"")
+    record("ELE73B","降压输入与去耦均双臂量测，SW 另计",r73["measurements"]["input"]["two_legs_mm"]==2.032
+           and r73["measurements"]["supply"]["two_legs_mm"]==2.032 and len(r73["measurements"]["input"]["legs"])==3,"")
+    record("ELE73C","两个晶体端与两只负载分别查连接",len(r73["measurements"]["osc"]["legs"])==6,"")
+    d73=er73.discover(f73["board"],f73["chips"])
+    record("ELE73D","无标准网名也能找到输入电容和晶体",d73["status"]=="REVIEW"
+           and d73["candidates"][0]["parts"]["cap"][0]["ref"]=="C1"
+           and d73["candidates"][2]["parts"]["crystal"][0]["ref"]=="Y1","")
+    choices73=ed73.fixture(614)
+    choices73["board"]["pad_centers"].extend([dict(p,ref="C9") for p in f73["board"]["pad_centers"] if p["ref"]=="C1"])
+    record("ELE73E","同域多个电容不能仅凭近邻认定",er73.discover(choices73["board"],f73["chips"])["status"]=="NEEDS_EVIDENCE","")
+    bad73=er73.review(**ed73.fixture(611))
+    leg73=bad73["measurements"]["input"]["legs"][1]
+    record("ELE73F","返回铜线绕远不能用焊盘几何距离代替",leg73["length_mm"]==5.08 and leg73["pad_distance_mm"]==1.016,"")
+    record("ELE73G","模拟区、晶振区、返回臂和参考铜分别报错",codes73(ed73.fixture(611))==
+           {"LEG_BUDGET","QUIET_TRACK","QUIET_VIA","REFERENCE_GAP"},"")
+    stale73=er73.review(**ed73.fixture(612))
+    record("ELE73H","过期的手册和铜区不能复用",stale73["status"]=="NEEDS_EVIDENCE" and stale73["reference"] is None
+           and codes73(ed73.fixture(612))=={"STALE_REFERENCE","SOURCE_IDENTITY"},"")
+    for n73,(change73,expected73) in enumerate([
+            (lambda f:f["board"]["tracks"].pop(3),"PATH_UNRESOLVED"),
+            (lambda f:f["board"]["tracks"].pop(2),"MISSING_REFERENCE_TRACE"),
+            (lambda f:f["chips"]["chips"][0].update(package="ALT"),"SOURCE_IDENTITY"),
+            (lambda f:f["sources"]["U1"]["pages"].update({"4":"VIN 3 I test"}),"PIN_TABLE_CONFLICT"),
+            (lambda f:f["rules"]["checks"][0].update(source_checked=False),"SOURCE_BINDING"),
+            (lambda f:f["rules"]["checks"][0].update(citation="4:2"),"SOURCE_BINDING"),
+            (lambda f:f["rules"]["checks"][0].update(max_leg_mm=None),"NO_PROJECT_LIMIT"),
+            (lambda f:f["rules"]["checks"].pop(1),"UNCHECKED_PIN"),
+            (lambda f:f["board"]["pad_centers"][0].update(net="OUT"),"PIN_NET"),
+            (lambda f:f["rules"]["checks"][2].update(loads=["C4","C3"]),"PART_NET"),
+            (lambda f:f["rules"]["checks"][0].update(cap="C99"),"MISSING_PART"),
+            (lambda f:f["ground"].update(connectivity_verified=False),"UNVERIFIED_REFERENCE"),
+            (lambda f:f.update(ground=None),"NO_REFERENCE"),
+            (lambda f:f["rules"].update(quiet=[]),"NO_ZONE_SCOPE"),
+            (lambda f:f["board"]["tracks"].append(dict(net="DATA",x1=170,y1=68,x2=260,y2=68,layer=1,width_mil=6)),"QUIET_TRACK"),
+            (lambda f:f["rules"]["checks"][0]["nets"].update(FB="PH"),"SHORTED_ROLES"),
+            (lambda f:f["chips"]["chips"][0].update(category="boost"),"BUCK_TYPE")]):
+        case73=ed73.fixture(614)
+        change73(case73)
+        record("ELE73I"+str(n73),"检查缺证和错误绑定 "+expected73,expected73 in codes73(case73),"")
+    nums73=r73["sources"]["U1"]["lines"]["8:1"]
+    record("ELE73J","手册电容建议不生成距离限值",nums73["numbers"]==[dict(value=4.7,unit="μF")]
+           and nums73["modal"]=="GUIDANCE_CANDIDATE","")
+    ex73=er73.extract(lt70.trials.read(ROOT/"assets"/"electrical-sources.example.json"))["U1"]["lines"]
+    record("ELE73K","脚表归纳与手册指引分开",ex73["4:7"]["pin"]==["SW","7"] and ex73["26:1"]["numbers"]==[],"")
+    src73=ed73.fixture(614)["sources"]
+    src73["U1"]["pages"]["9"]="10 µF is recommended.\nThe oscillator trace must be under 20 mil."
+    findings73=er73.extract(src73)["U1"]["lines"]
+    record("ELE73L","跨行数值留待查证，强制词保留出处",findings73["9:1"]["topics"]==["unbound"]
+           and findings73["9:2"]["modal"]=="REQUIREMENT_CANDIDATE","")
+    def pre73(seed,net):
+        data=ed73.fixture(seed)
+        return bp72.prepare_electrical(data.pop("board"),dict(nets=[net]),data)
+    record("ELE73M","规划器不能借普通别名接管芯片关键网",rejects66(lambda:pre73(614,"PH")),"")
+    record("ELE73N","板级规划器拒绝旧证据或超限",rejects66(lambda:pre73(612,"DATA")) and rejects66(lambda:pre73(611,"DATA")),"")
+    record("ELE73O","规划器继承两个禁区且原始板不变",len(pre73(614,"DATA")[0]["route_zones"])==2
+           and f73==ed73.fixture(614),"")
+
+    import schematic_modules as sm74
+    import schematic_drill as sd74
+    f74=sd74.fixture(713)
+    ok74=sm74.review(**f74)
+    bad74=sm74.review(**sd74.fixture(711))
+    missing74=sm74.review(**sd74.fixture(712))
+    def tags74(report):
+        return {v['code'] for v in report['issues']}
+    cal74=ok74['calculations']
+    record("SCH74A","七个实例展开六种拓扑，52 个脚含显式 NC",ok74['status']=='REVIEW' and ok74['pin_count']==52
+           and len({v['kind'] for v in cal74.values()})==6 and 'U2.9' in ok74['nc'],"")
+    record("SCH74B","原理图和 PCB 同错仍对独立意图逐侧报错",
+           {v['side'] for v in bad74['issues'] if v['code']=='PIN_NET' and v['where']=='U1.5'}=={'SCH','PCB'},"")
+    record("SCH74C","仅 PCB 误接 NC 要同时检出两侧差异",{'SCH_PCB_DIFF','NC_CONNECTED'}<=tags74(bad74),"")
+    record("SCH74D","故障网不能污染独立连线模板",bad74['expected_nets']==ok74['expected_nets']
+           and 'U1.5' in bad74['expected_nets']['FB'],"")
+    record("SCH74E","手册算例的上拉边界和库存同时校验",cal74['SCL']['results']['stock_ohm']==[1000,1500]
+           and [round(x) for x in cal74['SCL']['results']['allowed_ohm']]==[967,1770],"")
+    record("SCH74F","反馈电阻反算与容差角点",cal74['reg']['results']['ideal_top_ohm']==312500
+           and cal74['reg']['results']['range_v'][0]<3.296<cal74['reg']['results']['range_v'][1],"")
+    record("SCH74G","分压及 RC 截止频率",cal74['monitor']['results']['range_v'][1]>3
+           and 1591<cal74['analog']['results']['fc_hz']<1592,"")
+    record("SCH74H","源开受端关时按最小串阻校验",
+           bad74['calculations']['link']['results']['injection_ma']==3.0303 and
+           {'INJECTION','RAIL_LIFT_RISK'}<=tags74(bad74),"")
+    record("SCH74I","时间区间可能反序不能按标称通过",bad74['timing'][0]['delay_us']==[-50,250]
+           and 'TIMING_WINDOW' in tags74(bad74),"")
+    record("SCH74J","掉电时刻、有效容量、断电模型三处缺证均不补零",
+           missing74['status']=='NEEDS_EVIDENCE' and tags74(missing74)=={'NO_EFFECTIVE_CAP','NO_OFF_MODEL','MISSING_EVENT'},"")
+    def change74(fn):
+        sample=sd74.fixture(713)
+        fn(sample)
+        return sm74.review(**sample)
+    for i74,(fn74,code74) in enumerate([
+            (lambda f:f['pcb']['components']['idU2']['pinInfoMap'].pop('9'),'MISSING_PIN'),
+            (lambda f:f['sch']['components']['idU2']['pinInfoMap'].update({'10':dict(net='')}),'EXTRA_PIN'),
+            (lambda f:f['pcb'].update(revision='previous'),'WRONG_OR_MISSING_SNAPSHOT'),
+            (lambda f:f['states'].update(board='elsewhere'),'WRONG_OR_MISSING_SNAPSHOT'),
+            (lambda f:f['intent']['modules'][1]['params'].update(parallel_ohm=[[1000,1000]]),'PULLUP_RANGE'),
+            (lambda f:f['intent']['modules'][0]['params'].update(allowed_v=[3.29,3.31]),'VOLTAGE_RANGE'),
+            (lambda f:f['intent']['modules'][5]['params'].update(allowed_hz=[1590,1600]),'FILTER_RANGE'),
+            (lambda f:f['intent']['modules'][6]['params'].update(required_nf=80),'BYPASS_CAP'),
+            (lambda f:f['intent']['sequence'].pop(),'MISSING_TIMING_PHASE'),
+            (lambda f:f['intent']['sequence'][0].update(basis=''),'NO_TIMING_BASIS'),
+            (lambda f:f['states']['events_us'].update({'fault:RESET':[30,140]}),'TIMING_WINDOW'),
+            (lambda f:f['intent']['modules'][4].update(params=dict(model='ioff',high_max_v=3.3,
+                rated_off_v=1.8,leak_max_ua=1,allowed_ua=2)),'IOFF_RANGE'),
+            (lambda f:f['pcb']['components']['idR1']['props'].update(Value='?'),'VALUE_UNVERIFIED')]):
+        record("SCH74K"+str(i74),"独立注入 "+code74,code74 in tags74(change74(fn74)),"")
+    vals74=change74(lambda f:f['pcb']['components']['idR4']['props'].update(Value='4700'))
+    record("SCH74L","PCB 错料另算越界且不污染意图", 'PART_VALUE' in tags74(vals74) and
+           vals74['calculations']['SCL']['alternate_values']['PCB']['issues']==['PULLUP_RANGE']
+           and vals74['calculations']['SCL']['results']==cal74['SCL']['results'],"")
+    record("SCH74M","阻容显式单位等价，歧义单位不猜",sm74.value('1K5','R')==sm74.value('1500Ω','R')
+           and sm74.value('0.1µF','C')==100 and rejects66(lambda:sm74.value('104','C')),"")
+    for i74,fn74 in enumerate([
+            lambda f:f['intent']['modules'][0]['nets'].update(fb='LOGIC'),
+            lambda f:f['intent']['modules'][0]['bind'].update(bottom=['R2.1','R3.2']),
+            lambda f:f['intent']['nc'].update({'U1.1':'dup'}),
+            lambda f:f['intent']['bom']['R1'].update(tol_pct=True),
+            lambda f:f['intent']['sequence'][0].update(after='up:TYPO'),
+            lambda f:f['intent']['modules'][0]['bind'].update(agnd='U2.1')]):
+        record("SCH74N"+str(i74),"错误角色、网络、数值或时序输入必须拒绝",rejects66(lambda:change74(fn74)),"")
+    def sync74():
+        x=sd74.fixture(713)
+        canvas=[]
+        for side in ['sch','pcb']:
+            x[side]['projectId']='same'
+            for i,c in x[side]['components'].items():
+                c['props']['Unique ID']=i
+                if side=='pcb':
+                    canvas.append(dict(designator=c['props']['Designator'],uniqueId=i))
+        return dict(board='demo',pcbComponents=canvas,schNetlist=json.dumps(x['sch']),pcbNetlist=[x['pcb']])
+    native74=sync74()
+    record("SCH74O","原生字符串网表按唯一画布匹配",sm74.compare_sync(native74)['schematic_pins']==52,"")
+    record("SCH74P","原生多板有两个相同候选不得猜测",rejects66(lambda:sm74.compare_sync(
+           dict(native74,pcbNetlist=native74['pcbNetlist']*2))),"")
+    native74['pcbNetlist'][0]['components']['idU1']['pinInfoMap']['5']['net']='OUT'
+    record("SCH74Q","原生快照逐脚识别异网",sm74.compare_sync(native74)['changed']==[dict(pin='U1.5',sch='FB',pcb='OUT')],"")
+    record("SCH74R","只给独立意图可生成网表，不能当作已经审查",sm74.review(f74['intent'])['status']=='NEEDS_EVIDENCE'
+           and sm74.review(f74['intent'])['expected_nets']==ok74['expected_nets'],"")
+
+    import sch_builder as sb74
+    raw74=sm74.rt.read(ROOT/"assets"/"schematic-pins.example.json")
+    sample74=sm74.draw_batch(f74['intent'],raw74,['SDA','SCL','TX','RX'])
+    record("SCH74S","四网八段无交叉，实际几何触点独立复核",
+           sample74["plan"]["summary"]["segment_count"]==8 and not sample74['plan']['warnings']
+           and sample74["expected"]==sample74["contacts"],"")
+    contact74=sample74["plan"]["wires"][0]["segments"][0]
+    contact74[3]-=10
+    record("SCH74T","网络名和引脚列表不变，物理断口仍拒绝",
+           rejects66(lambda:sm74.verify_drawing(raw74,sample74['expected'],sample74['plan'])),"")
+    contact74[3]+=10
+    extra74=dict(raw74,components=raw74["components"]+[dict(ref="J9",pins=[dict(number="2",x=200,y=140)])])
+    record("SCH74U","连线触及未声明脚时拒绝",rejects66(lambda:sm74.verify_drawing(extra74,sample74['expected'],sample74['plan'])),"")
+    tees74=[((0,0),(20,0),'right'),((100,0),(80,0),'left'),((50,50),(50,30),'down')]
+    record("SCH74V","三个出口可直连仍须避让窄障碍",
+           len(sb74._straight_tee(tees74,[]))==3 and not sb74._straight_tee(tees74,[[25,-1,26,1]]),"")
+    record("SCH74W","同网正反重叠段只留一条",len(sb74._merge_collinear_segments([[0,0,10,0],[10,0,0,0]]))==1,"")
+    record("SCH74X","拒绝混用其他版原理图坐标",
+           rejects66(lambda:sm74.draw_batch(f74['intent'],dict(raw74,revision='old'),['TX'])),"")
+
     if "--live" in sys.argv:
         test_live()
     fails = [r for r in RESULTS if not r[2]]

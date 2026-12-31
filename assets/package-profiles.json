@@ -1,0 +1,40 @@
+[
+  {
+    "mpn": "STM32G031K8U6",
+    "package": "UFQFPN32",
+    "source": "https://www.st.com/resource/en/datasheet/stm32g031k8.pdf",
+    "locator": "DS12992 Rev 4, Fig. 8, pp. 34, 36",
+    "pins": {
+      "OSC_IN": "2",
+      "OSC32_IN": "2",
+      "OSC32_OUT": "3",
+      "VDD": "4",
+      "VDDA": "4",
+      "VSS": "5",
+      "VSSA": "5",
+      "NRST": "6"
+    },
+    "absent": [
+      "OSC_OUT",
+      "PF0",
+      "PF1"
+    ],
+    "note": "HSE 外部输入和无源晶体两引脚接法需区分。共用脚只允许同一网络，真实封装只画一个焊盘。"
+  },
+  {
+    "mpn": "STM32F103C8T6",
+    "package": "LQFP48",
+    "source": "https://www.st.com/resource/en/datasheet/stm32f103c8.pdf",
+    "locator": "STM32F103x8/xB, LQFP48 pinout and pin definitions, pp. 26–28",
+    "pins": {
+      "VBAT": "1",
+      "OSC_IN": "5",
+      "OSC_OUT": "6",
+      "NRST": "7",
+      "VSSA": "8",
+      "VDDA": "9"
+    },
+    "absent": [],
+    "note": "还需单独核对所有数字电源和地脚、启动、调试、外设复用和去耦。"
+  }
+]

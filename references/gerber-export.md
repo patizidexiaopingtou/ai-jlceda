@@ -1,14 +1,19 @@
 # M1/M2 导出与复核 Gerber（BOM/坐标见 bom-cpl.md）
 
+> **与嘉立创 DFM 客户端的分工（优先使用 DFM，避免双口径冲突）**：
+> - **Windows 本机已装嘉立创 DFM 客户端时**：直接用 `python $S/scripts/jlc_dfm_check.py run --from-eda --out-dir <工程目录/dfm-check>` 一键导出 Gerber 并做官方全量 PCB DFM 检测（线宽/线距/焊盘距焊盘/孔环/阻焊桥/开窗露线/丝印距焊盘与孔/槽宽/无连接过孔全权交给 DFM），`gerber_guard.py` 只需加 `--structure-only` 校验包结构完整性，不再拿近似几何反推与 DFM 打架。
+> - **无 DFM 客户端环境（macOS/Linux/CI）**：使用下方 `gerber_guard.py --process process.json` 作为离线降级保底。
+
 ## 步骤
 
 ```bash
 # 0) 准备工艺声明（用户给，不猜）：assets/process.template.json → process.json
 # 1) 预检：原生 DRC 清零
 python $S/scripts/drc_check.py
-# 2) 导出（只读操作，不改工程、不上传、不下单；拒绝覆盖已有文件）
+# 2A) 主流程（Windows 有嘉立创 DFM 客户端）：一键导出 Gerber + 跑 DFM + 导出解析 dfm.zip
+python $S/scripts/jlc_dfm_check.py run --from-eda --out-dir <工程目录/dfm-check> --json-out <工程目录/dfm-check/dfm_summary.json>
+# 2B) 离线/无 DFM 客户端降级：仅导出 + gerber_guard 反推复核（拒绝覆盖已有文件）
 python $S/scripts/export_gerber.py --out <新目录>/<项目>_<日期>.zip --name <项目名>
-# 3) 独立复核（直接读文件，不信 EDA 自述）
 python $S/scripts/gerber_guard.py <zip> --process process.json [--extra-measurements m.json] [--strict]
 ```
 
